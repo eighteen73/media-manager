@@ -216,6 +216,22 @@ export async function assignAttachments(data) {
 }
 
 /**
+ * Where attachments are used (featured images, content, site settings).
+ *
+ * @param {number[]} ids Attachment IDs.
+ * @return {Promise<Object<string, { title: string, uses: Array }>>} Usage keyed by attachment ID.
+ */
+export async function fetchAttachmentUsage(ids) {
+	const query = (ids || [])
+		.map(Number)
+		.filter((id) => id > 0)
+		.map((id) => `ids[]=${id}`)
+		.join('&');
+	const response = await apiFetch({ path: `${ROOT}/usage?${query}` });
+	return response?.items || {};
+}
+
+/**
  * Fetch current-user preferences.
  *
  * @return {Promise<Object>} Preferences.
