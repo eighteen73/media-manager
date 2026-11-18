@@ -8,6 +8,7 @@
 namespace Eighteen73\MediaManager\ContentFolders;
 
 use Eighteen73\MediaManager\Admin\Settings;
+use Eighteen73\MediaManager\Folders\FolderName;
 use Eighteen73\MediaManager\Folders\FolderRepository;
 use Eighteen73\MediaManager\Folders\FolderService;
 use Eighteen73\MediaManager\Permissions\AclCache;
@@ -175,7 +176,7 @@ class ContentFolderService {
 			if ( 'media_manager_folder_exists' === $created->get_error_code() ) {
 				// Reuse an existing top-level folder with the same name if present.
 				foreach ( $this->repository->children_of( 0 ) as $child ) {
-					if ( $child->name === $label ) {
+					if ( FolderName::equals( $child->name, $label ) ) {
 						$this->content->mark_system_root( (int) $child->term_id, $post_type );
 						return $child;
 					}
@@ -233,6 +234,8 @@ class ContentFolderService {
 		if ( is_wp_error( $root ) ) {
 			return $root;
 		}
+
+		$this->release_name_from_orphans( $post );
 
 		$name    = $this->display_name_for_post( $post );
 		$created = $this->folders->create( $name, (int) $root->term_id );
@@ -334,45 +337,101 @@ class ContentFolderService {
 			return;
 		}
 
+		$this->release_name_from_orphans( $post );
+
 		$name = $this->display_name_for_post( $post );
-		if ( $term->name === $name ) {
+		if ( FolderName::equals( $term->name, $name ) ) {
 			return;
 		}
 
 		$result = $this->repository->update( $folder_id, $name, (int) $term->parent );
 		if ( is_wp_error( $result ) && 'term_exists' === $result->get_error_code() ) {
 			$name = $this->display_name_for_post( $post, true );
-			if ( $term->name !== $name ) {
+			if ( ! FolderName::equals( $term->name, $name ) ) {
 				$this->repository->update( $folder_id, $name, (int) $term->parent );
 			}
 		}
 	}
 
 	/**
-	 * Whether another sibling under the system root already uses this name.
+	 * Sibling folders under the post type's system root, excluding the post's own folder.
+	 *
+	 * @param WP_Post $post Source post.
+	 * @return WP_Term[]
+	 */
+	private function sibling_folders( WP_Post $post ): array {
+		$root = $this->content->find_system_root( $post->post_type );
+		if ( ! $root instanceof WP_Term ) {
+			return [];
+		}
+
+		$own    = $this->content->find_folder_for_post( (int) $post->ID );
+		$own_id = $own instanceof WP_Term ? (int) $own->term_id : 0;
+
+		return array_values(
+			array_filter(
+				$this->repository->children_of( (int) $root->term_id ),
+				static fn ( WP_Term $child ): bool => (int) $child->term_id !== $own_id
+			)
+		);
+	}
+
+	/**
+	 * Whether a live sibling under the system root already uses this name.
+	 *
+	 * Names are compared with entities decoded, so "Delivery &amp; Returns"
+	 * and "Delivery & Returns" count as the same. Orphaned folders (whose
+	 * source post was permanently deleted) do not count: they give the name
+	 * up instead, see release_name_from_orphans().
 	 *
 	 * @param string  $name Desired name.
 	 * @param WP_Post $post Source post.
 	 * @return bool
 	 */
 	private function sibling_name_taken( string $name, WP_Post $post ): bool {
-		$root = $this->content->find_system_root( $post->post_type );
-		if ( ! $root instanceof WP_Term ) {
-			return false;
-		}
-
-		$own    = $this->content->find_folder_for_post( (int) $post->ID );
-		$own_id = $own instanceof WP_Term ? (int) $own->term_id : 0;
-
-		foreach ( $this->repository->children_of( (int) $root->term_id ) as $child ) {
-			if ( (int) $child->term_id === $own_id ) {
+		foreach ( $this->sibling_folders( $post ) as $child ) {
+			if ( $this->content->is_orphaned( (int) $child->term_id ) ) {
 				continue;
 			}
-			if ( $child->name === $name ) {
+			if ( FolderName::equals( $child->name, $name ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Rename orphaned siblings that hold this post's title so a live post keeps the plain name.
+	 *
+	 * The orphan becomes "Title (#old source ID)", the same suffix it would have
+	 * had if it had been the second folder with that name. Its media are untouched.
+	 *
+	 * @param WP_Post $post Source post.
+	 * @return void
+	 */
+	private function release_name_from_orphans( WP_Post $post ): void {
+		$title = sanitize_text_field( $post->post_title );
+		if ( '' === $title ) {
+			return;
+		}
+
+		foreach ( $this->sibling_folders( $post ) as $child ) {
+			$child_id = (int) $child->term_id;
+			if ( ! $this->content->is_orphaned( $child_id ) || ! FolderName::equals( $child->name, $title ) ) {
+				continue;
+			}
+
+			$source_id = $this->content->source_post_id( $child_id );
+			if ( $source_id < 1 ) {
+				continue;
+			}
+
+			$this->repository->update(
+				$child_id,
+				sprintf( '%s (#%d)', FolderName::plain( $child->name ), $source_id ),
+				(int) $child->parent
+			);
+		}
 	}
 }

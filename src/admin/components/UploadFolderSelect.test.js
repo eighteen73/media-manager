@@ -51,6 +51,38 @@ describe( 'UploadFolderSelect', () => {
 		expect( onChange ).toHaveBeenCalledWith( 9 );
 	} );
 
+	it( 'hides orphaned folders unless one is the current choice', () => {
+		const folders = [
+			{ id: 1, name: 'Delivery & Returns', children: [] },
+			{
+				id: 2,
+				name: 'Delivery & Returns (#37)',
+				is_orphaned: true,
+				children: [],
+			},
+		];
+
+		const { rerender } = render(
+			<UploadFolderSelect
+				folders={ folders }
+				value={ null }
+				onChange={ jest.fn() }
+			/>
+		);
+		expect(
+			screen.queryByText( 'Delivery & Returns (#37)' )
+		).not.toBeInTheDocument();
+
+		rerender(
+			<UploadFolderSelect
+				folders={ folders }
+				value={ 2 }
+				onChange={ jest.fn() }
+			/>
+		);
+		expect( screen.getByRole( 'combobox' ) ).toHaveValue( '2' );
+	} );
+
 	it( 'can be disabled', () => {
 		render(
 			<UploadFolderSelect

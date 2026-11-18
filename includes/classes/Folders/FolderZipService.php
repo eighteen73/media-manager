@@ -207,7 +207,8 @@ class FolderZipService {
 	 * @return string
 	 */
 	public function archive_filename( string $folder_name, int $folder_id ): string {
-		$base = sanitize_file_name( $folder_name );
+		// Decode first so "&amp;" in a stored name doesn't become "-amp-" in the file name.
+		$base = sanitize_file_name( FolderName::plain( $folder_name ) );
 
 		if ( '' === $base ) {
 			$base = 'folder-' . $folder_id;

@@ -88,6 +88,17 @@ npx @wp-playground/cli server --auto-mount
 - **JS:** co-locate `*.test.js` next to the module; use Testing Library for components.
 - **E2E:** import `{ test, expect }` from `@wordpress/e2e-test-utils-playwright`, use `admin.visitAdminPage()`, prefer role/label locators, add `data-testid` on plugin UI when needed.
 
+## Changelog
+
+### Unreleased
+
+- **Fix:** folder names containing `&` (and other HTML entities) showed as `Delivery &amp; Returns` in the Folders UI: the attachment Folders metabox, the media modal's Folders field, the folder tree, the upload folder select and the folder dialog. Names are now decoded with `decodeEntities()` from `@wordpress/html-entities` once, when the folder tree is fetched, as core does. Stored term names are unchanged.
+- **Fix:** generated folder names are compared with entities decoded, so `Delivery & Returns` and `Delivery &amp; Returns` count as the same name. Previously, re-saving a post whose title was stored unencoded could leave two sibling folders with the same name.
+- **Change:** an orphaned folder (its source post was permanently deleted) no longer forces a `(#ID)` suffix on a live post's folder. The orphan gives up the name and becomes `Title (#deleted post ID)`, and its media are untouched. Sites already in that state are fixed the next time the live post is saved or opened in the editor.
+- **Change:** orphaned folders are hidden from the assignment pickers (Folders checklist and upload folder select) unless the item is already in one. They still appear, badged, in the Media Library folder tree, where they can be tidied up or deleted.
+- **Fix:** folder zip downloads are named `Delivery-Returns.zip` instead of `Delivery-amp-Returns.zip`.
+- **Dev:** Jest now resolves every `react` import to the copy bundled with `@wordpress/element`, so components that use hooks can be rendered in unit tests.
+
 ## License
 
 GPL-2.0-or-later
