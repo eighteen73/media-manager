@@ -11,6 +11,7 @@ use Eighteen73\MediaManager\Admin\Settings;
 use Eighteen73\MediaManager\Folders\FolderName;
 use Eighteen73\MediaManager\Folders\FolderRepository;
 use Eighteen73\MediaManager\Folders\FolderService;
+use Eighteen73\MediaManager\Folders\FolderTaxonomy;
 use Eighteen73\MediaManager\Permissions\AclCache;
 use WP_Error;
 use WP_Post;
@@ -141,6 +142,43 @@ class ContentFolderService {
 	}
 
 	/**
+	 * Post statuses that get a generated folder.
+	 *
+	 * Only published (and scheduled) content gets a folder, so drafts, private
+	 * pages and test pages don't fill the folder pickers.
+	 *
+	 * @param WP_Post|null $post Optional post being checked.
+	 * @return string[]
+	 */
+	public static function folder_statuses( ?WP_Post $post = null ): array {
+		$defaults = [ 'publish', 'future' ];
+
+		/**
+		 * Filter the post statuses that get a generated media folder.
+		 *
+		 * Posts that already have a folder keep it whatever their status; a
+		 * folder whose post is not in one of these statuses is hidden from the
+		 * folder pickers.
+		 *
+		 * @param string[]     $statuses Post statuses. Default publish, future.
+		 * @param WP_Post|null $post     Post being checked, if any.
+		 */
+		$statuses = apply_filters( 'media_manager_generated_folder_statuses', $defaults, $post );
+
+		return is_array( $statuses ) ? array_values( array_map( 'strval', $statuses ) ) : $defaults;
+	}
+
+	/**
+	 * Whether a post's status means it should have a generated folder.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return bool
+	 */
+	public static function is_folder_status( WP_Post $post ): bool {
+		return in_array( $post->post_status, self::folder_statuses( $post ), true );
+	}
+
+	/**
 	 * Folder ID for a post if it already exists.
 	 *
 	 * @param int $post_id Post ID.
@@ -230,6 +268,14 @@ class ContentFolderService {
 			return is_wp_error( $refreshed ) ? $existing : $refreshed;
 		}
 
+		if ( ! self::is_folder_status( $post ) ) {
+			return new WP_Error(
+				'media_manager_post_not_published',
+				__( 'Generated folders are created when the post is published.', 'media-manager' ),
+				[ 'status' => 400 ]
+			);
+		}
+
 		$root = $this->ensure_system_root( $post->post_type );
 		if ( is_wp_error( $root ) ) {
 			return $root;
@@ -251,6 +297,7 @@ class ContentFolderService {
 		}
 
 		$this->content->mark_generated( (int) $created->term_id, $post_id, $post->post_type );
+		$this->adopt_unfiled_uploads( $post_id, (int) $created->term_id );
 		AclCache::invalidate_site();
 
 		return $created;
@@ -350,6 +397,46 @@ class ContentFolderService {
 			if ( ! FolderName::equals( $term->name, $name ) ) {
 				$this->repository->update( $folder_id, $name, (int) $term->parent );
 			}
+		}
+	}
+
+	/**
+	 * Put media uploaded to a post before it had a folder into its new folder.
+	 *
+	 * Uploads made while a post is a draft are attached to it (post_parent) but
+	 * have no folder. Only media in no folder at all are moved, so anything a
+	 * user has filed is left alone. Skipped for private folders, which would
+	 * need the files moving to private storage.
+	 *
+	 * @param int $post_id   Post ID.
+	 * @param int $folder_id New folder ID.
+	 * @return void
+	 */
+	private function adopt_unfiled_uploads( int $post_id, int $folder_id ): void {
+		$policy = $this->folders->policy()->get_effective( $folder_id );
+		if ( is_wp_error( $policy ) || ! empty( $policy['is_private'] ) ) {
+			return;
+		}
+
+		$attachment_ids = get_posts(
+			[
+				'post_type'        => 'attachment',
+				'post_status'      => 'inherit',
+				'post_parent'      => $post_id,
+				'fields'           => 'ids',
+				'posts_per_page'   => -1,
+				'suppress_filters' => true,
+				'tax_query'        => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query
+					[
+						'taxonomy' => FolderTaxonomy::NAME,
+						'operator' => 'NOT EXISTS',
+					],
+				],
+			]
+		);
+
+		foreach ( $attachment_ids as $attachment_id ) {
+			$this->repository->set_attachment_folders( (int) $attachment_id, [ $folder_id ], false );
 		}
 	}
 

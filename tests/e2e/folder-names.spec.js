@@ -2,29 +2,10 @@
  * @fileoverview Folder names with "&" show as "&", not "&amp;", in the Folders UI.
  */
 
-const { execFileSync } = require( 'child_process' );
 const { test, expect } = require( '@wordpress/e2e-test-utils-playwright' );
+const { wpEvalJson } = require( './utils/wp-cli' );
 
 const TITLE = 'Delivery & Returns';
-
-/**
- * Run PHP in the tests site via WP-CLI and return the JSON it prints.
- *
- * @param {string} php PHP code that echoes `E2E_JSON` followed by JSON.
- * @return {Object} Decoded JSON.
- */
-function wpEvalJson( php ) {
-	const output = execFileSync(
-		'npx',
-		[ 'wp-env', 'run', 'tests-cli', 'wp', 'eval', php ],
-		{ cwd: process.cwd(), stdio: 'pipe' }
-	).toString();
-	const match = output.match( /E2E_JSON(\{.*\})/ );
-	if ( ! match ) {
-		throw new Error( `No E2E_JSON in WP-CLI output:\n${ output }` );
-	}
-	return JSON.parse( match[ 1 ] );
-}
 
 /*
  * Reproduces the reported site: the title is stored encoded, an earlier page

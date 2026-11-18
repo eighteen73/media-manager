@@ -10,7 +10,7 @@ import { STORE_NAME } from '../store';
 import { flattenFolderOptions } from '../utils/flattenFolderOptions';
 import { applyPrivateExclusivity } from '../utils/applyPrivateExclusivity';
 import { assignableFolderTree } from '../utils/assignableFolderTree';
-import { withoutOrphanedFolders } from '../utils/withoutOrphanedFolders';
+import { withoutInactiveFolders } from '../utils/withoutInactiveFolders';
 
 /**
  * Normalize folder ID lists for comparison.
@@ -160,13 +160,13 @@ export default function AttachmentFolderField( {
 
 	const folderKey = folderIdsKey( folderIds );
 
-	// Orphaned folders (deleted source post) are hidden unless this item is
+	// Folders for deleted or unpublished posts are hidden unless this item is
 	// already in one. `byId` still covers every folder so a hidden assignment
 	// is never dropped when another box is toggled.
 	const assignableTree = useMemo(
 		() =>
 			assignableFolderTree(
-				withoutOrphanedFolders(
+				withoutInactiveFolders(
 					tree,
 					folderKey ? folderKey.split( ',' ).map( Number ) : []
 				)

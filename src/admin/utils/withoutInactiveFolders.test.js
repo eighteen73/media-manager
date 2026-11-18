@@ -1,8 +1,8 @@
 /**
- * withoutOrphanedFolders tests.
+ * withoutInactiveFolders tests.
  */
 
-import { withoutOrphanedFolders } from './withoutOrphanedFolders';
+import { withoutInactiveFolders } from './withoutInactiveFolders';
 
 const tree = [
 	{
@@ -18,6 +18,12 @@ const tree = [
 				children: [],
 			},
 			{
+				id: 6,
+				name: 'Hero block test',
+				is_inactive: true,
+				children: [],
+			},
+			{
 				id: 4,
 				name: 'Old page',
 				is_orphaned: true,
@@ -30,21 +36,21 @@ const tree = [
 const ids = ( nodes ) =>
 	nodes.flatMap( ( node ) => [ node.id, ...ids( node.children || [] ) ] );
 
-describe( 'withoutOrphanedFolders', () => {
-	it( 'drops orphaned leaf folders', () => {
-		expect( ids( withoutOrphanedFolders( tree ) ) ).toEqual( [
+describe( 'withoutInactiveFolders', () => {
+	it( 'drops orphaned and inactive leaf folders', () => {
+		expect( ids( withoutInactiveFolders( tree ) ) ).toEqual( [
 			1, 2, 4, 5,
 		] );
 	} );
 
-	it( 'keeps orphans listed in keepIds', () => {
-		expect( ids( withoutOrphanedFolders( tree, [ 3 ] ) ) ).toEqual( [
-			1, 2, 3, 4, 5,
+	it( 'keeps hidden folders listed in keepIds', () => {
+		expect( ids( withoutInactiveFolders( tree, [ 3, 6 ] ) ) ).toEqual( [
+			1, 2, 3, 6, 4, 5,
 		] );
 	} );
 
 	it( 'keeps an orphan that still contains folders', () => {
-		const result = withoutOrphanedFolders( tree );
+		const result = withoutInactiveFolders( tree );
 		const orphanParent = result[ 0 ].children.find(
 			( node ) => node.id === 4
 		);
