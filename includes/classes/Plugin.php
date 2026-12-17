@@ -23,6 +23,7 @@ use Eighteen73\MediaManager\Rest\AssignmentsController;
 use Eighteen73\MediaManager\Rest\AttachmentFields;
 use Eighteen73\MediaManager\Rest\FoldersController;
 use Eighteen73\MediaManager\Rest\PreferencesController;
+use Eighteen73\MediaManager\Rest\UsageController;
 use Eighteen73\MediaManager\SharedMedia\SharedFoldersController;
 use Eighteen73\MediaManager\SharedMedia\SharedMedia;
 use Eighteen73\MediaManager\SharedMedia\SharedQuery;
@@ -100,6 +101,7 @@ class Plugin {
 		( new FoldersController() )->register_routes();
 		( new AssignmentsController() )->register_routes();
 		( new PreferencesController() )->register_routes();
+		( new UsageController() )->register_routes();
 
 		if ( is_multisite() ) {
 			( new SharedFoldersController() )->register_routes();

@@ -31,6 +31,7 @@ class ComposerStaticInitc24c2fcc4fe2507ded898433876fde89
         'Eighteen73\\MediaManager\\ContentFolders\\ContentFolderService' => __DIR__ . '/../..' . '/includes/classes/ContentFolders/ContentFolderService.php',
         'Eighteen73\\MediaManager\\ContentFolders\\PostLifecycle' => __DIR__ . '/../..' . '/includes/classes/ContentFolders/PostLifecycle.php',
         'Eighteen73\\MediaManager\\Folders\\AttachmentQuery' => __DIR__ . '/../..' . '/includes/classes/Folders/AttachmentQuery.php',
+        'Eighteen73\\MediaManager\\Folders\\FolderName' => __DIR__ . '/../..' . '/includes/classes/Folders/FolderName.php',
         'Eighteen73\\MediaManager\\Folders\\FolderRepository' => __DIR__ . '/../..' . '/includes/classes/Folders/FolderRepository.php',
         'Eighteen73\\MediaManager\\Folders\\FolderService' => __DIR__ . '/../..' . '/includes/classes/Folders/FolderService.php',
         'Eighteen73\\MediaManager\\Folders\\FolderTaxonomy' => __DIR__ . '/../..' . '/includes/classes/Folders/FolderTaxonomy.php',
@@ -54,12 +55,14 @@ class ComposerStaticInitc24c2fcc4fe2507ded898433876fde89
         'Eighteen73\\MediaManager\\Rest\\AttachmentFields' => __DIR__ . '/../..' . '/includes/classes/Rest/AttachmentFields.php',
         'Eighteen73\\MediaManager\\Rest\\FoldersController' => __DIR__ . '/../..' . '/includes/classes/Rest/FoldersController.php',
         'Eighteen73\\MediaManager\\Rest\\PreferencesController' => __DIR__ . '/../..' . '/includes/classes/Rest/PreferencesController.php',
+        'Eighteen73\\MediaManager\\Rest\\UsageController' => __DIR__ . '/../..' . '/includes/classes/Rest/UsageController.php',
         'Eighteen73\\MediaManager\\SharedMedia\\AttachmentResolver' => __DIR__ . '/../..' . '/includes/classes/SharedMedia/AttachmentResolver.php',
         'Eighteen73\\MediaManager\\SharedMedia\\NetworkLibrary' => __DIR__ . '/../..' . '/includes/classes/SharedMedia/NetworkLibrary.php',
         'Eighteen73\\MediaManager\\SharedMedia\\SharedFoldersController' => __DIR__ . '/../..' . '/includes/classes/SharedMedia/SharedFoldersController.php',
         'Eighteen73\\MediaManager\\SharedMedia\\SharedMedia' => __DIR__ . '/../..' . '/includes/classes/SharedMedia/SharedMedia.php',
         'Eighteen73\\MediaManager\\SharedMedia\\SharedQuery' => __DIR__ . '/../..' . '/includes/classes/SharedMedia/SharedQuery.php',
         'Eighteen73\\MediaManager\\Singleton' => __DIR__ . '/../..' . '/includes/classes/Singleton.php',
+        'Eighteen73\\MediaManager\\Usage\\AttachmentUsage' => __DIR__ . '/../..' . '/includes/classes/Usage/AttachmentUsage.php',
     );
 
     public static function getInitializer(ClassLoader $loader)

@@ -3,7 +3,7 @@
         'name' => 'eighteen73/media-manager',
         'pretty_version' => 'dev-main',
         'version' => 'dev-main',
-        'reference' => '3967fdacd3fff47f70f7a640cc439fd64a19bc67',
+        'reference' => 'd84b65b8d94649f8e70136aa7a2e2830ee58cede',
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -13,7 +13,7 @@
         'eighteen73/media-manager' => array(
             'pretty_version' => 'dev-main',
             'version' => 'dev-main',
-            'reference' => '3967fdacd3fff47f70f7a640cc439fd64a19bc67',
+            'reference' => 'd84b65b8d94649f8e70136aa7a2e2830ee58cede',
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
