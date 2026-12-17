@@ -141,6 +141,27 @@ class ContentFolderRepository {
 	}
 
 	/**
+	 * Whether a generated folder's post exists but isn't published (draft, private, trash…).
+	 *
+	 * Such folders are kept, with their media, but hidden from the folder pickers.
+	 *
+	 * @param int $folder_id Folder ID.
+	 * @return bool
+	 */
+	public function is_inactive( int $folder_id ): bool {
+		if ( ! $this->is_generated( $folder_id ) || $this->is_orphaned( $folder_id ) ) {
+			return false;
+		}
+
+		$post = get_post( $this->source_post_id( $folder_id ) );
+		if ( ! $post instanceof \WP_Post ) {
+			return false;
+		}
+
+		return ! ContentFolderService::is_folder_status( $post );
+	}
+
+	/**
 	 * Find the system root for a post type.
 	 *
 	 * @param string $post_type Post type.
@@ -245,13 +266,14 @@ class ContentFolderRepository {
 	 * Flags for API/tree payloads.
 	 *
 	 * @param int $folder_id Folder ID.
-	 * @return array{is_system_root: bool, is_generated: bool, is_orphaned: bool, source_post_id: int, source_post_type: string}
+	 * @return array{is_system_root: bool, is_generated: bool, is_orphaned: bool, is_inactive: bool, source_post_id: int, source_post_type: string}
 	 */
 	public function flags( int $folder_id ): array {
 		return [
 			'is_system_root'   => $this->is_system_root( $folder_id ),
 			'is_generated'     => $this->is_generated( $folder_id ),
 			'is_orphaned'      => $this->is_orphaned( $folder_id ),
+			'is_inactive'      => $this->is_inactive( $folder_id ),
 			'source_post_id'   => $this->source_post_id( $folder_id ),
 			'source_post_type' => $this->source_post_type( $folder_id ),
 		];

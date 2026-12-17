@@ -4,6 +4,7 @@
 
 import { __ } from '@wordpress/i18n';
 import { flattenFolderOptions } from '../utils/flattenFolderOptions';
+import { withoutInactiveFolders } from '../utils/withoutInactiveFolders';
 
 /**
  * Upload folder select.
@@ -23,9 +24,14 @@ export default function UploadFolderSelect( {
 	disabled = false,
 	id = 'media-manager-upload-folder',
 } ) {
-	const options = flattenFolderOptions( folders );
 	const selectValue =
 		value && Number( value ) > 0 ? String( Number( value ) ) : '';
+	// Hide folders for deleted or unpublished posts, but keep the current
+	// choice so the select never shows "Choose folder" while uploads still
+	// go somewhere.
+	const options = flattenFolderOptions(
+		withoutInactiveFolders( folders, selectValue ? [ Number( value ) ] : [] )
+	);
 
 	return (
 		<div className="media-manager-upload-folder">

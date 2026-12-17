@@ -5,11 +5,14 @@
  */
 
 import apiFetch from '@wordpress/api-fetch';
+import { decodeFolderTreeResponse } from './utils/decodeFolderNames';
 
 const ROOT = 'media-manager/v1';
 
 /**
  * Fetch the nested folder tree.
+ *
+ * Folder names are entity-decoded here, once, for display.
  *
  * @param {boolean} recursiveCounts Whether counts include descendants.
  * @return {Promise<Object>} Tree response.
@@ -18,11 +21,15 @@ export async function fetchFolders(recursiveCounts = true) {
 	const query = recursiveCounts
 		? '?recursive_counts=true'
 		: '?recursive_counts=false';
-	return apiFetch({ path: `${ROOT}/folders${query}` });
+	return decodeFolderTreeResponse(
+		await apiFetch({ path: `${ROOT}/folders${query}` })
+	);
 }
 
 /**
  * Fetch the network library folder tree (Shared media tab).
+ *
+ * Folder names are entity-decoded here, once, for display.
  *
  * @param {boolean} recursiveCounts Whether counts include descendants.
  * @return {Promise<Object>} Tree response.
@@ -31,7 +38,9 @@ export async function fetchSharedFolders(recursiveCounts = true) {
 	const query = recursiveCounts
 		? '?recursive_counts=true'
 		: '?recursive_counts=false';
-	return apiFetch({ path: `${ROOT}/shared-folders${query}` });
+	return decodeFolderTreeResponse(
+		await apiFetch({ path: `${ROOT}/shared-folders${query}` })
+	);
 }
 
 /**
@@ -204,6 +213,22 @@ export async function assignAttachments(data) {
 		method: 'POST',
 		data: payload,
 	});
+}
+
+/**
+ * Where attachments are used (featured images, content, site settings).
+ *
+ * @param {number[]} ids Attachment IDs.
+ * @return {Promise<Object<string, { title: string, uses: Array }>>} Usage keyed by attachment ID.
+ */
+export async function fetchAttachmentUsage(ids) {
+	const query = (ids || [])
+		.map(Number)
+		.filter((id) => id > 0)
+		.map((id) => `ids[]=${id}`)
+		.join('&');
+	const response = await apiFetch({ path: `${ROOT}/usage?${query}` });
+	return response?.items || {};
 }
 
 /**
