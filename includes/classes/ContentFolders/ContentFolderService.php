@@ -8,8 +8,10 @@
 namespace Eighteen73\MediaManager\ContentFolders;
 
 use Eighteen73\MediaManager\Admin\Settings;
+use Eighteen73\MediaManager\Folders\FolderName;
 use Eighteen73\MediaManager\Folders\FolderRepository;
 use Eighteen73\MediaManager\Folders\FolderService;
+use Eighteen73\MediaManager\Folders\FolderTaxonomy;
 use Eighteen73\MediaManager\Permissions\AclCache;
 use WP_Error;
 use WP_Post;
@@ -140,6 +142,43 @@ class ContentFolderService {
 	}
 
 	/**
+	 * Post statuses that get a generated folder.
+	 *
+	 * Only published (and scheduled) content gets a folder, so drafts, private
+	 * pages and test pages don't fill the folder pickers.
+	 *
+	 * @param WP_Post|null $post Optional post being checked.
+	 * @return string[]
+	 */
+	public static function folder_statuses( ?WP_Post $post = null ): array {
+		$defaults = [ 'publish', 'future' ];
+
+		/**
+		 * Filter the post statuses that get a generated media folder.
+		 *
+		 * Posts that already have a folder keep it whatever their status; a
+		 * folder whose post is not in one of these statuses is hidden from the
+		 * folder pickers.
+		 *
+		 * @param string[]     $statuses Post statuses. Default publish, future.
+		 * @param WP_Post|null $post     Post being checked, if any.
+		 */
+		$statuses = apply_filters( 'media_manager_generated_folder_statuses', $defaults, $post );
+
+		return is_array( $statuses ) ? array_values( array_map( 'strval', $statuses ) ) : $defaults;
+	}
+
+	/**
+	 * Whether a post's status means it should have a generated folder.
+	 *
+	 * @param WP_Post $post Post.
+	 * @return bool
+	 */
+	public static function is_folder_status( WP_Post $post ): bool {
+		return in_array( $post->post_status, self::folder_statuses( $post ), true );
+	}
+
+	/**
 	 * Folder ID for a post if it already exists.
 	 *
 	 * @param int $post_id Post ID.
@@ -175,7 +214,7 @@ class ContentFolderService {
 			if ( 'media_manager_folder_exists' === $created->get_error_code() ) {
 				// Reuse an existing top-level folder with the same name if present.
 				foreach ( $this->repository->children_of( 0 ) as $child ) {
-					if ( $child->name === $label ) {
+					if ( FolderName::equals( $child->name, $label ) ) {
 						$this->content->mark_system_root( (int) $child->term_id, $post_type );
 						return $child;
 					}
@@ -229,10 +268,20 @@ class ContentFolderService {
 			return is_wp_error( $refreshed ) ? $existing : $refreshed;
 		}
 
+		if ( ! self::is_folder_status( $post ) ) {
+			return new WP_Error(
+				'media_manager_post_not_published',
+				__( 'Generated folders are created when the post is published.', 'media-manager' ),
+				[ 'status' => 400 ]
+			);
+		}
+
 		$root = $this->ensure_system_root( $post->post_type );
 		if ( is_wp_error( $root ) ) {
 			return $root;
 		}
+
+		$this->release_name_from_orphans( $post );
 
 		$name    = $this->display_name_for_post( $post );
 		$created = $this->folders->create( $name, (int) $root->term_id );
@@ -248,6 +297,7 @@ class ContentFolderService {
 		}
 
 		$this->content->mark_generated( (int) $created->term_id, $post_id, $post->post_type );
+		$this->adopt_unfiled_uploads( $post_id, (int) $created->term_id );
 		AclCache::invalidate_site();
 
 		return $created;
@@ -334,45 +384,141 @@ class ContentFolderService {
 			return;
 		}
 
+		$this->release_name_from_orphans( $post );
+
 		$name = $this->display_name_for_post( $post );
-		if ( $term->name === $name ) {
+		if ( FolderName::equals( $term->name, $name ) ) {
 			return;
 		}
 
 		$result = $this->repository->update( $folder_id, $name, (int) $term->parent );
 		if ( is_wp_error( $result ) && 'term_exists' === $result->get_error_code() ) {
 			$name = $this->display_name_for_post( $post, true );
-			if ( $term->name !== $name ) {
+			if ( ! FolderName::equals( $term->name, $name ) ) {
 				$this->repository->update( $folder_id, $name, (int) $term->parent );
 			}
 		}
 	}
 
 	/**
-	 * Whether another sibling under the system root already uses this name.
+	 * Put media uploaded to a post before it had a folder into its new folder.
+	 *
+	 * Uploads made while a post is a draft are attached to it (post_parent) but
+	 * have no folder. Only media in no folder at all are moved, so anything a
+	 * user has filed is left alone. Skipped for private folders, which would
+	 * need the files moving to private storage.
+	 *
+	 * @param int $post_id   Post ID.
+	 * @param int $folder_id New folder ID.
+	 * @return void
+	 */
+	private function adopt_unfiled_uploads( int $post_id, int $folder_id ): void {
+		$policy = $this->folders->policy()->get_effective( $folder_id );
+		if ( is_wp_error( $policy ) || ! empty( $policy['is_private'] ) ) {
+			return;
+		}
+
+		$attachment_ids = get_posts(
+			[
+				'post_type'        => 'attachment',
+				'post_status'      => 'inherit',
+				'post_parent'      => $post_id,
+				'fields'           => 'ids',
+				'posts_per_page'   => -1,
+				'suppress_filters' => true,
+				'tax_query'        => [ // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query
+					[
+						'taxonomy' => FolderTaxonomy::NAME,
+						'operator' => 'NOT EXISTS',
+					],
+				],
+			]
+		);
+
+		foreach ( $attachment_ids as $attachment_id ) {
+			$this->repository->set_attachment_folders( (int) $attachment_id, [ $folder_id ], false );
+		}
+	}
+
+	/**
+	 * Sibling folders under the post type's system root, excluding the post's own folder.
+	 *
+	 * @param WP_Post $post Source post.
+	 * @return WP_Term[]
+	 */
+	private function sibling_folders( WP_Post $post ): array {
+		$root = $this->content->find_system_root( $post->post_type );
+		if ( ! $root instanceof WP_Term ) {
+			return [];
+		}
+
+		$own    = $this->content->find_folder_for_post( (int) $post->ID );
+		$own_id = $own instanceof WP_Term ? (int) $own->term_id : 0;
+
+		return array_values(
+			array_filter(
+				$this->repository->children_of( (int) $root->term_id ),
+				static fn ( WP_Term $child ): bool => (int) $child->term_id !== $own_id
+			)
+		);
+	}
+
+	/**
+	 * Whether a live sibling under the system root already uses this name.
+	 *
+	 * Names are compared with entities decoded, so "Delivery &amp; Returns"
+	 * and "Delivery & Returns" count as the same. Orphaned folders (whose
+	 * source post was permanently deleted) do not count: they give the name
+	 * up instead, see release_name_from_orphans().
 	 *
 	 * @param string  $name Desired name.
 	 * @param WP_Post $post Source post.
 	 * @return bool
 	 */
 	private function sibling_name_taken( string $name, WP_Post $post ): bool {
-		$root = $this->content->find_system_root( $post->post_type );
-		if ( ! $root instanceof WP_Term ) {
-			return false;
-		}
-
-		$own    = $this->content->find_folder_for_post( (int) $post->ID );
-		$own_id = $own instanceof WP_Term ? (int) $own->term_id : 0;
-
-		foreach ( $this->repository->children_of( (int) $root->term_id ) as $child ) {
-			if ( (int) $child->term_id === $own_id ) {
+		foreach ( $this->sibling_folders( $post ) as $child ) {
+			if ( $this->content->is_orphaned( (int) $child->term_id ) ) {
 				continue;
 			}
-			if ( $child->name === $name ) {
+			if ( FolderName::equals( $child->name, $name ) ) {
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Rename orphaned siblings that hold this post's title so a live post keeps the plain name.
+	 *
+	 * The orphan becomes "Title (#old source ID)", the same suffix it would have
+	 * had if it had been the second folder with that name. Its media are untouched.
+	 *
+	 * @param WP_Post $post Source post.
+	 * @return void
+	 */
+	private function release_name_from_orphans( WP_Post $post ): void {
+		$title = sanitize_text_field( $post->post_title );
+		if ( '' === $title ) {
+			return;
+		}
+
+		foreach ( $this->sibling_folders( $post ) as $child ) {
+			$child_id = (int) $child->term_id;
+			if ( ! $this->content->is_orphaned( $child_id ) || ! FolderName::equals( $child->name, $title ) ) {
+				continue;
+			}
+
+			$source_id = $this->content->source_post_id( $child_id );
+			if ( $source_id < 1 ) {
+				continue;
+			}
+
+			$this->repository->update(
+				$child_id,
+				sprintf( '%s (#%d)', FolderName::plain( $child->name ), $source_id ),
+				(int) $child->parent
+			);
+		}
 	}
 }

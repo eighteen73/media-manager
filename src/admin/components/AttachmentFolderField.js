@@ -10,6 +10,7 @@ import { STORE_NAME } from '../store';
 import { flattenFolderOptions } from '../utils/flattenFolderOptions';
 import { applyPrivateExclusivity } from '../utils/applyPrivateExclusivity';
 import { assignableFolderTree } from '../utils/assignableFolderTree';
+import { withoutInactiveFolders } from '../utils/withoutInactiveFolders';
 
 /**
  * Normalize folder ID lists for comparison.
@@ -157,9 +158,20 @@ export default function AttachmentFolderField( {
 		[]
 	);
 
+	const folderKey = folderIdsKey( folderIds );
+
+	// Folders for deleted or unpublished posts are hidden unless this item is
+	// already in one. `byId` still covers every folder so a hidden assignment
+	// is never dropped when another box is toggled.
 	const assignableTree = useMemo(
-		() => assignableFolderTree( tree ),
-		[ tree ]
+		() =>
+			assignableFolderTree(
+				withoutInactiveFolders(
+					tree,
+					folderKey ? folderKey.split( ',' ).map( Number ) : []
+				)
+			),
+		[ tree, folderKey ]
 	);
 	const options = useMemo( () => flattenFolderOptions( tree ), [ tree ] );
 	const byId = useMemo( () => {
@@ -170,7 +182,6 @@ export default function AttachmentFolderField( {
 		return map;
 	}, [ options ] );
 
-	const folderKey = folderIdsKey( folderIds );
 	const [ selectedIds, setSelectedIds ] = useState( () =>
 		[ ...( folderIds || [] ) ].map( Number ).filter( ( id ) => id > 0 )
 	);

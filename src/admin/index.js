@@ -24,6 +24,7 @@ import {
 	isSharedMediaState,
 } from './adapters/shared-media';
 import { enableFolderDragDrop } from './adapters/drag-drop';
+import { installDeleteWarnings } from './adapters/delete-warning';
 import {
 	mountUploadFolderSelects,
 	observeUploadsForFolderCounts,
@@ -316,6 +317,8 @@ function bootWhenReady() {
 	}
 	booted = true;
 
+	// After DOMContentLoaded, so media-grid.js (footer) has defined its buttons.
+	installDeleteWarnings();
 	teardowns.push( registerSharedMediaTab() );
 	bootstrapModals();
 	teardowns.push( observeAttachmentDetails() );

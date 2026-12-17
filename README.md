@@ -88,6 +88,21 @@ npx @wp-playground/cli server --auto-mount
 - **JS:** co-locate `*.test.js` next to the module; use Testing Library for components.
 - **E2E:** import `{ test, expect }` from `@wordpress/e2e-test-utils-playwright`, use `admin.visitAdminPage()`, prefer role/label locators, add `data-testid` on plugin UI when needed.
 
+## Changelog
+
+### Unreleased
+
+- **Fix:** folder names containing `&` (and other HTML entities) showed as `Delivery &amp; Returns` in the Folders UI: the attachment Folders metabox, the media modal's Folders field, the folder tree, the upload folder select and the folder dialog. Names are now decoded with `decodeEntities()` from `@wordpress/html-entities` once, when the folder tree is fetched, as core does. Stored term names are unchanged.
+- **Fix:** generated folder names are compared with entities decoded, so `Delivery & Returns` and `Delivery &amp; Returns` count as the same name. Previously, re-saving a post whose title was stored unencoded could leave two sibling folders with the same name.
+- **Change:** an orphaned folder (its source post was permanently deleted) no longer forces a `(#ID)` suffix on a live post's folder. The orphan gives up the name and becomes `Title (#deleted post ID)`, and its media are untouched. Sites already in that state are fixed the next time the live post is saved or opened in the editor.
+- **Change:** orphaned folders are hidden from the assignment pickers (Folders checklist and upload folder select) unless the item is already in one. They still appear, badged, in the Media Library folder tree, where they can be tidied up or deleted.
+- **Change:** generated folders are only created for published (and scheduled) posts. Drafts, private, pending and test pages no longer get one. Media uploaded to a draft are moved into its folder when it's first published, unless they're already in a folder. Change the statuses with the `media_manager_generated_folder_statuses` filter.
+- **Change:** a folder whose post is no longer published (moved back to draft, made private or trashed) is kept with its media, and is hidden from the assignment pickers in the same way as orphaned folders. The folder tree and REST payloads include a new `is_inactive` flag.
+- **New:** a warning before permanently deleting media that's in use. It lists where the file is used, then core's usual confirmation follows. It covers the attachment details modal, grid bulk select, list-view row and bulk actions, and the attachment edit screen. Detected uses: featured images, WooCommerce product galleries, content of posts, pages, templates, template parts and patterns (block IDs, `wp-image-N` classes, gallery shortcodes and file URLs), and the site icon, site logo and WooCommerce placeholder image. Images referenced only in page-builder data or theme options aren't detected; add them with the `media_manager_attachment_usage` filter. New endpoint: `GET media-manager/v1/usage?ids[]=…`.
+- **Fix:** the "Sort by" select overflowed the folder toolbar on WordPress 7, especially in the media modal. The "Choose folder" select on Media › Add Media File spilled over the drop area's border.
+- **Fix:** folder zip downloads are named `Delivery-Returns.zip` instead of `Delivery-amp-Returns.zip`.
+- **Dev:** Jest now resolves every `react` import to the copy bundled with `@wordpress/element`, so components that use hooks can be rendered in unit tests.
+
 ## License
 
 GPL-2.0-or-later

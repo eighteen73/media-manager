@@ -117,7 +117,7 @@ body.media-manager-folders-active.upload-php
 	padding: 0 10px;
 	width: 100%;
 	box-sizing: border-box;
-	height: 48px;
+	min-height: 48px;
 	box-shadow: 0 1px 1px rgba(0, 0, 0, 0.04);
 	border: 1px solid #c3c4c7;
 	background: #fff;
@@ -179,12 +179,22 @@ body.media-manager-folders-active.upload-php
 	visibility: hidden;
 }
 
-.media-manager-sidebar__toolbar select {
-	margin: auto 0;
-	min-height: 30px;
-	vertical-align: middle;
-	padding: 0 24px 0 8px;
+/*
+ * Compact sort select. WordPress 7 core styles `.wp-core-ui select` at 40px tall
+ * and 25rem wide with the same specificity and a later load order, so this needs
+ * the extra class to win; otherwise it overflows the toolbar (badly in the modal).
+ */
+.wp-core-ui .media-manager-sidebar__toolbar select {
+	flex: 0 1 auto;
+	box-sizing: border-box;
+	margin: 0;
+	height: 32px;
+	min-height: 32px;
 	max-width: 140px;
+	padding: 0 24px 0 8px;
+	font-size: 13px;
+	line-height: 30px;
+	vertical-align: middle;
 }
 
 .media-manager-search {
@@ -666,7 +676,7 @@ $mm-modal-sidebar-width: 280px;
 
 .media-modal .media-manager-modal-folders .media-manager-sidebar__toolbar,
 .media-frame .media-manager-modal-folders .media-manager-sidebar__toolbar {
-	height: 40px;
+	min-height: 40px;
 	margin-bottom: 10px;
 }
 
@@ -717,6 +727,17 @@ $mm-modal-sidebar-width: 280px;
 #plupload-upload-ui .media-manager-upload-folder,
 .uploader-inline-content .media-manager-upload-folder {
 	margin-top: 16px;
+}
+
+/*
+ * media-new.php: core fixes the drop area at 200px, which the folder select
+ * pushes past the dashed border. Let it grow to fit, keeping core's minimum.
+ */
+#plupload-upload-ui.drag-drop #drag-drop-area:has(.media-manager-upload-folder-root) {
+	box-sizing: border-box;
+	height: auto;
+	min-height: 200px;
+	padding-bottom: 48px;
 }
 
 /* Attachment details / edit screen folder checklist. */
