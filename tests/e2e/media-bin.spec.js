@@ -135,21 +135,59 @@ test.describe( 'Media bin', () => {
 				echo 'E2E_JSON' . wp_json_encode( [ 'titles' => wp_list_pluck( $binned, 'post_title' ) ] );
 			` ).titles;
 
+		const toolbar = page.locator( '.dataviews-bulk-actions' );
+		// The same text is also announced to screen readers.
+		const bar = page.locator( '.media-manager-unused__selection' );
+		const selectAll = async ( count ) => {
+			await page
+				.getByRole( 'columnheader' )
+				.getByRole( 'checkbox', { name: 'Select all' } )
+				.click();
+			await button( `Select all ${ count } matching files` ).click();
+			await expect(
+				bar
+			).toContainText( `All ${ count } matching files are selected.` );
+		};
+		const choose = ( name ) =>
+			toolbar.getByRole( 'button', { name } ).click();
+		const confirm = ( name ) =>
+			dialog.getByRole( 'button', { name } ).click();
+
 		await admin.visitAdminPage( 'tools.php', 'page=media-manager-unused' );
 		await button( /^Scan (media|again)$/ ).click();
-		await expect( button( /^Move all \d+ to bin$/ ) ).toBeVisible();
+		await expect( page.getByText( /^\d+ unused files/ ) ).toBeVisible();
 		await page.getByRole( 'searchbox' ).fill( 'E2E bin many' );
+		await expect( page.getByText( '20 of 25 items' ) ).toBeVisible();
 
-		await button( 'Move all 25 to bin' ).click();
+		// Selecting part of a page doesn't offer the rest, and nor does changing your mind.
+		const rows = page.locator( 'tbody' ).getByRole( 'checkbox' );
+		await rows.first().click();
+		await expect( button( /^Select all \d+/ ) ).toBeHidden();
+		await rows.first().click();
+		await selectAll( 25 );
+		await rows.first().click();
+		await expect( bar ).toBeHidden();
+		await rows.first().click();
+		await expect( button( 'Select all 25 matching files' ) ).toBeVisible();
+		await button( 'Select all 25 matching files' ).click();
+
+		// A row's own button still means that row.
+		const row = page.getByRole( 'row' ).filter( { hasText: 'many 25' } );
+		await row.hover();
+		await row.getByRole( 'button', { name: 'Move to bin' } ).click();
+		await expect( dialog ).toContainText( '1 file' );
+		await confirm( 'Cancel' );
+
+		await choose( 'Move to bin' );
 		await expect( dialog ).toContainText( '25 files' );
 		await expect( dialog ).toContainText(
 			'Images · Unused · “E2E bin many”'
 		);
-		await dialog.getByRole( 'button', { name: 'Cancel' } ).click();
+		await confirm( 'Cancel' );
 		expect( binned() ).toHaveLength( 0 );
 
-		await button( 'Move all 25 to bin' ).click();
-		await button( 'Move all to bin' ).click();
+		await choose( 'Move to bin' );
+		await confirm( 'Move all to bin' );
 		await expect( message ).toContainText( '25 files moved to the bin' );
 		const titles = binned();
 		expect( titles ).toHaveLength( 25 );
@@ -159,21 +197,33 @@ test.describe( 'Media bin', () => {
 
 		await message.getByRole( 'button', { name: 'Undo' } ).click();
 		await expect( message ).toContainText( '25 files restored' );
-		await expect( button( 'Keep all 25' ) ).toBeVisible();
 
-		await button( 'Keep all 25' ).click();
-		await dialog.getByRole( 'button', { name: 'Keep all' } ).click();
+		await selectAll( 25 );
+		await choose( 'Keep' );
+		await confirm( 'Keep all' );
 		await expect( message ).toContainText( '25 files kept' );
 		await message.getByRole( 'button', { name: 'Undo' } ).click();
+		await expect( message ).toContainText( 'no longer kept' );
 
-		await button( 'Move all 25 to bin' ).click();
-		await button( 'Move all to bin' ).click();
+		// Going to another page starts again.
+		await selectAll( 25 );
+		await button( 'Next page' ).click();
+		await expect( page.getByText( 'E2E bin many 1', { exact: true } ) ).toBeVisible();
+		await expect( bar ).toBeHidden();
+		await button( 'Previous page' ).click();
+		await expect( page.getByText( 'E2E bin many 25', { exact: true } ) ).toBeVisible();
+
+		await selectAll( 25 );
+		await choose( 'Move to bin' );
+		await confirm( 'Move all to bin' );
+		await expect( message ).toContainText( '25 files moved to the bin' );
 		await page.getByRole( 'tab', { name: /^Bin/ } ).click();
-		await page.getByRole( 'searchbox' ).fill( 'many 2' );
-		// 2 and 20 to 25.
-		await button( 'Delete all 7 permanently' ).click();
-		await button( 'Delete all permanently' ).click();
-		await expect( message ).toContainText( '7 files permanently deleted' );
-		expect( binned() ).toHaveLength( 18 );
+		await expect( page.getByText( '20 of 25 items' ) ).toBeVisible();
+		await selectAll( 25 );
+		await choose( 'Delete permanently' );
+		await expect( dialog ).toContainText( '25 files' );
+		await confirm( 'Delete all permanently' );
+		await expect( message ).toContainText( '25 files permanently deleted' );
+		expect( binned() ).toHaveLength( 0 );
 	} );
 } );
