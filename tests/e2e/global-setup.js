@@ -59,6 +59,12 @@ async function globalSetup( config ) {
 
 	// wp-env does not always leave plugins active on the tests site after restart.
 	await requestUtils.activatePlugin( 'media-manager' );
+	// The last run may have left a folder selected, which would hide other media.
+	await requestUtils.rest( {
+		method: 'POST',
+		path: '/media-manager/v1/preferences',
+		data: { previous_folder: null },
+	} );
 	ensurePrivateStorage();
 
 	await requestContext.dispose();

@@ -5,6 +5,7 @@ module.exports = {
 	...defaultConfig,
 	entry: {
 		admin: path.resolve( __dirname, 'src/admin/index.js' ),
+		'unused-media': path.resolve( __dirname, 'src/unused-media/index.js' ),
 	},
 	output: {
 		...defaultConfig.output,

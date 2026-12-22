@@ -266,6 +266,7 @@ export default function FolderSidebar({
 						initialAllowedRoles: folder.allowed_roles || [],
 						initialAllowedUsernames: folder.allowed_usernames || [],
 						initialIsPrivate: !!folder.is_private,
+						initialNeverUnused: !!folder.never_unused,
 						lockStructure: !!(
 							folder.is_system_root ||
 							(folder.is_generated && !folder.is_orphaned)
@@ -367,6 +368,7 @@ export default function FolderSidebar({
 						dialog.initialAllowedUsernames || []
 					}
 					initialIsPrivate={!!dialog.initialIsPrivate}
+					initialNeverUnused={!!dialog.initialNeverUnused}
 					lockStructure={!!dialog.lockStructure}
 					folders={fullTree}
 					excludeId={dialog.id || 0}

@@ -12,6 +12,7 @@ use Eighteen73\MediaManager\Admin\AttachmentEdit;
 use Eighteen73\MediaManager\Admin\MediaLibrary;
 use Eighteen73\MediaManager\Admin\NetworkSettings;
 use Eighteen73\MediaManager\Admin\Settings;
+use Eighteen73\MediaManager\Admin\UnusedMedia;
 use Eighteen73\MediaManager\CLI\Commands;
 use Eighteen73\MediaManager\ContentFolders\PostLifecycle;
 use Eighteen73\MediaManager\Folders\AttachmentQuery;
@@ -25,6 +26,7 @@ use Eighteen73\MediaManager\Rest\AssignmentsController;
 use Eighteen73\MediaManager\Rest\AttachmentFields;
 use Eighteen73\MediaManager\Rest\FoldersController;
 use Eighteen73\MediaManager\Rest\PreferencesController;
+use Eighteen73\MediaManager\Rest\UnusedMediaController;
 use Eighteen73\MediaManager\Rest\UsageController;
 use Eighteen73\MediaManager\SharedMedia\SharedFoldersController;
 use Eighteen73\MediaManager\SharedMedia\SharedMedia;
@@ -63,6 +65,7 @@ class Plugin {
 		( new MediaLibrary() )->register();
 		( new AttachmentEdit() )->register();
 		( new Settings() )->register();
+		( new UnusedMedia() )->register();
 
 		if ( is_multisite() ) {
 			( new NetworkSettings() )->register();
@@ -111,6 +114,7 @@ class Plugin {
 		( new AssignmentsController() )->register_routes();
 		( new PreferencesController() )->register_routes();
 		( new UsageController() )->register_routes();
+		( new UnusedMediaController() )->register_routes();
 
 		if ( is_multisite() ) {
 			( new SharedFoldersController() )->register_routes();

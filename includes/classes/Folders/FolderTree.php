@@ -10,6 +10,7 @@ namespace Eighteen73\MediaManager\Folders;
 use Eighteen73\MediaManager\ContentFolders\ContentFolderRepository;
 use Eighteen73\MediaManager\Permissions\EffectiveAcl;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
+use Eighteen73\MediaManager\Usage\Protection;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -131,6 +132,7 @@ class FolderTree {
 					'allowed_users'     => $policy['allowed_users'],
 					'allowed_usernames' => $this->policy->user_ids_to_logins( $policy['allowed_users'] ),
 					'is_private'        => $policy['is_private'],
+					'never_unused'      => (bool) get_term_meta( $id, Protection::META_FOLDER, true ),
 				],
 				$this->content->flags( $id )
 			);

@@ -9,6 +9,7 @@ namespace Eighteen73\MediaManager\Admin;
 
 use Eighteen73\MediaManager\Install\Installer;
 use Eighteen73\MediaManager\Permissions\AccessPolicy;
+use Eighteen73\MediaManager\Permissions\Capabilities;
 use Eighteen73\MediaManager\Rest\PreferencesController;
 use Eighteen73\MediaManager\SharedMedia\NetworkLibrary;
 
@@ -237,6 +238,7 @@ class Assets {
 				'settings' => $this->access->can_manage_settings(),
 				'private'  => $this->access->can_manage_private_folders(),
 				'shared'   => $this->access->can_use_shared_media(),
+				'cleanup'  => current_user_can( Capabilities::CLEANUP ),
 			],
 			'roles'                 => $roles,
 			'currentUserId'         => get_current_user_id(),

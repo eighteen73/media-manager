@@ -178,7 +178,8 @@ class PreferencesController extends WP_REST_Controller {
 			);
 		}
 
-		if ( $request->offsetExists( 'previous_folder' ) ) {
+		// Null means "All files", which offsetExists() treats as not sent.
+		if ( $request->has_param( 'previous_folder' ) ) {
 			$previous = $request->get_param( 'previous_folder' );
 
 			if ( null === $previous ) {

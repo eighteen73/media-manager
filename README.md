@@ -46,7 +46,19 @@ E2E global setup authenticates as admin and activates Media Manager on the tests
 
 ## Finding unused media
 
-Three WP-CLI commands report on media that isn't used anywhere. None of them changes or deletes media.
+**Tools → Unused Media** lists media that isn't used anywhere. It only reports: nothing there deletes media.
+
+1. Press **Scan media**. The scan runs while the page is open. If you leave, it pauses and carries on when you come back.
+2. Look through the images, documents, and audio and video. Filter by status or folder, search, sort, or export the list as a CSV.
+3. Press **Keep** on anything that should stay, so it isn't listed again. This applies to everyone. To undo it, filter by **Protected** and choose **Stop keeping**.
+
+To leave out a whole folder and the folders inside it, edit the folder in the Media Library and tick **Never list these files as unused**.
+
+The screen needs the `media_manager_manage_cleanup` capability, which only administrators have by default. Files in folders someone can't open are left out of their list, totals and export.
+
+### WP-CLI
+
+The same scan and results are available from the command line:
 
 ```bash
 wp media-manager scan                                  # Check the whole site (seconds on most sites)
@@ -61,7 +73,7 @@ Every file has one status:
 | Status | Meaning |
 |--------|---------|
 | `used` | In content, custom fields (ACF included), terms, user profiles, settings or the active theme's files. Drafts, private posts and posts in the Trash count. |
-| `protected` | No use found, but it's private, or in a private folder. |
+| `protected` | No use found, but it's marked to keep, private, or in a private folder or one that's never listed. |
 | `possible` | Mentioned somewhere that may not be a real use, such as another plugin's table. Check these by hand. |
 | `unused` | No use found. The list notes files that appear in old revisions, and the post each file was uploaded to. |
 | `unchecked` | Uploaded since the last scan. |
@@ -133,8 +145,10 @@ npx @wp-playground/cli server --auto-mount
 
 ### Unreleased
 
+- **New:** Tools → Unused Media lists media that isn't used anywhere, with filters, CSV export, and a **Keep** option for files that should stay. Folders have a new option, **Never list these files as unused**. It doesn't delete anything.
 - **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`. Library entries that share a file, as WPML and Polylang create, are judged together.
 - **Change:** the warning before deleting media now also covers ACF and other custom fields, term and user images, widgets, theme settings and uploads hard-coded in the theme. Posts in the Trash now count as a use, and are labelled. A bulk delete is checked in one pass instead of one file at a time.
+- **Fix:** going back to **All files** wasn't remembered, so the Media Library reopened the last folder instead.
 - **Fix:** the warning no longer reports `photo.jpg` as in use because `photo-edited.jpg` is.
 - **Fix:** permanently deleting a private file left the original in private storage. Only its resized copies were deleted. Originals left behind by earlier deletions aren't removed.
 - **Fix:** folder names containing `&` (and other HTML entities) showed as `Delivery &amp; Returns` in the Folders UI: the attachment Folders metabox, the media modal's Folders field, the folder tree, the upload folder select and the folder dialog. Names are now decoded with `decodeEntities()` from `@wordpress/html-entities` once, when the folder tree is fetched, as core does. Stored term names are unchanged.

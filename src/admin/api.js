@@ -60,6 +60,7 @@ export async function createFolder(data) {
 			allowed_roles: data.allowed_roles || [],
 			allowed_usernames: data.allowed_usernames || [],
 			is_private: !!data.is_private,
+			never_unused: data.never_unused,
 		},
 	});
 }
@@ -82,6 +83,7 @@ export async function updateFolder(id, data) {
 			allowed_roles: data.allowed_roles || [],
 			allowed_usernames: data.allowed_usernames || [],
 			is_private: !!data.is_private,
+			never_unused: data.never_unused,
 		},
 	});
 }

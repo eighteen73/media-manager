@@ -208,6 +208,27 @@ class AttachmentUsage {
 	}
 
 	/**
+	 * Hide post details the current user can't read.
+	 *
+	 * @param array $usage One use.
+	 * @return array The use, with `hidden` set.
+	 */
+	public static function hide_unreadable( array $usage ): array {
+		$post_id = (int) ( $usage['post_id'] ?? 0 );
+		$hidden  = $post_id > 0 && ! current_user_can( 'read_post', $post_id );
+
+		return [
+			'type'      => (string) ( $usage['type'] ?? '' ),
+			'label'     => (string) ( $usage['label'] ?? '' ),
+			'post_id'   => $hidden ? 0 : $post_id,
+			'title'     => $hidden ? '' : (string) ( $usage['title'] ?? '' ),
+			'post_type' => $hidden ? '' : (string) ( $usage['post_type'] ?? '' ),
+			'trashed'   => ! $hidden && ! empty( $usage['trashed'] ),
+			'hidden'    => $hidden,
+		];
+	}
+
+	/**
 	 * Label for a use that isn't a post.
 	 *
 	 * @param array $reference Reference.

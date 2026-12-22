@@ -73,9 +73,9 @@ class MediaReport {
 	private array $strengths;
 
 	/**
-	 * Protected attachments, as ID => true.
+	 * Why attachments are protected, keyed by ID.
 	 *
-	 * @var array<int, bool>
+	 * @var array<int, string>
 	 */
 	private array $protected;
 
@@ -118,6 +118,44 @@ class MediaReport {
 		}
 
 		return $this->used_translation( $id ) ? self::POSSIBLE : self::UNUSED;
+	}
+
+	/**
+	 * Why a file is protected.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return string A Protection reason, or '' if it isn't.
+	 */
+	public function protected_by( int $id ): string {
+		$reasons = array_intersect_key( $this->protected, array_flip( array_merge( [ $id ], $this->linked->copies( $id ) ) ) );
+
+		return in_array( Protection::KEEP, $reasons, true ) ? Protection::KEEP : (string) reset( $reasons );
+	}
+
+	/**
+	 * Attachments whose uses decide this file's status: itself, those sharing its file, and a translation in use.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return int[]
+	 */
+	public function judged_with( int $id ): array {
+		return array_merge( [ $id ], $this->linked->copies( $id ), array_filter( [ $this->used_translation( $id ) ] ) );
+	}
+
+	/**
+	 * Whether the scan recorded where a file is mentioned.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return bool
+	 */
+	private function has_mentions( int $id ): bool {
+		foreach ( $this->judged_with( $id ) as $other ) {
+			if ( isset( $this->strengths[ $other ] ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -182,10 +220,16 @@ class MediaReport {
 	/**
 	 * Every file with its status, oldest first.
 	 *
-	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool, copies: int[], used_translation: int}>
+	 * @param int[]|null $only Only these attachments. Null for all.
+	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool, copies: int[], used_translation: int, protected_by: string, has_mentions: bool}>
 	 */
-	public function files(): Generator {
-		$last = 0;
+	public function files( ?array $only = null ): Generator {
+		if ( [] === $only ) {
+			return;
+		}
+
+		$last  = 0;
+		$where = $only ? 'AND p.ID IN (' . implode( ',', array_map( 'intval', $only ) ) . ')' : '';
 
 		do {
 			$rows = Database::rows(
@@ -193,7 +237,7 @@ class MediaReport {
 				FROM {posts} p
 				LEFT JOIN {postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
 				LEFT JOIN {postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
-				WHERE p.post_type = 'attachment' AND p.post_status <> 'trash' AND p.ID > %d
+				WHERE p.post_type = 'attachment' AND p.post_status <> 'trash' AND p.ID > %d {$where}
 				GROUP BY p.ID ORDER BY p.ID LIMIT %d",
 				[ $last, self::BATCH ]
 			);
@@ -216,9 +260,46 @@ class MediaReport {
 					// Other attachments with the same file, e.g. one per language.
 					'copies'           => $this->linked->copies( $last ),
 					'used_translation' => $this->used_translation( $last ),
+					'protected_by'     => $this->protected_by( $last ),
+					'has_mentions'     => $this->has_mentions( $last ),
 				];
 			}
 		} while ( $more );
+	}
+
+	/**
+	 * Whether a file is the first of the attachments that share it, so its size is counted once.
+	 *
+	 * @param array $file File from files().
+	 * @return bool
+	 */
+	public static function is_first_copy( array $file ): bool {
+		return ! $file['copies'] || $file['id'] < min( $file['copies'] );
+	}
+
+	/**
+	 * Things worth knowing about a file.
+	 *
+	 * @param array $file File from files().
+	 * @return string[]
+	 */
+	public static function notes( array $file ): array {
+		$notes = [];
+		if ( $file['copies'] ) {
+			/* translators: %s: media IDs, e.g. #12, #13. */
+			$notes[] = sprintf( __( 'Same file as %s', 'media-manager' ), '#' . implode( ', #', $file['copies'] ) );
+		}
+		if ( self::USED !== $file['status'] ) {
+			if ( $file['used_translation'] ) {
+				/* translators: %d: media ID. */
+				$notes[] = sprintf( __( 'Translation of #%d, which is in use', 'media-manager' ), $file['used_translation'] );
+			}
+			if ( $file['in_revisions'] ) {
+				$notes[] = __( 'In old revisions', 'media-manager' );
+			}
+		}
+
+		return $notes;
 	}
 
 	/**

@@ -67,6 +67,7 @@ export default function FolderDialog({
 	initialAllowedRoles = [],
 	initialAllowedUsernames = [],
 	initialIsPrivate = false,
+	initialNeverUnused = false,
 	lockStructure = false,
 	folders = [],
 	excludeId = 0,
@@ -84,6 +85,7 @@ export default function FolderDialog({
 		(initialAllowedUsernames || []).join('\n')
 	);
 	const [isPrivate, setIsPrivate] = useState(!!initialIsPrivate);
+	const [neverUnused, setNeverUnused] = useState(!!initialNeverUnused);
 	const [isBusy, setIsBusy] = useState(false);
 	const [submitError, setSubmitError] = useState('');
 
@@ -93,6 +95,7 @@ export default function FolderDialog({
 	);
 	const parentForcesPrivate = !!parentOption?.isPrivate;
 	const canManagePrivate = !!boot.capabilities?.private;
+	const canManageUnused = !!boot.capabilities?.cleanup;
 	const storageReady = !!boot.privateStorageReady;
 	const privateDisabled =
 		!canManagePrivate ||
@@ -147,6 +150,7 @@ export default function FolderDialog({
 								.filter(Boolean)
 						: [],
 				is_private: parentForcesPrivate ? true : !!isPrivate,
+				...(canManageUnused ? { never_unused: neverUnused } : {}),
 			});
 			onClose();
 		} catch (error) {
@@ -290,6 +294,38 @@ export default function FolderDialog({
 											)}
 										</p>
 									)}
+								</fieldset>
+							</>
+						)}
+
+						{canManageUnused && (
+							<>
+								<label htmlFor="media-manager-folder-never-unused">
+									{__('Unused Media', 'media-manager')}
+								</label>
+								<fieldset>
+									<label className="media-manager-checkbox">
+										<input
+											id="media-manager-folder-never-unused"
+											type="checkbox"
+											checked={neverUnused}
+											onChange={(event) =>
+												setNeverUnused(
+													event.target.checked
+												)
+											}
+										/>
+										{__(
+											'Never list these files as unused',
+											'media-manager'
+										)}
+									</label>
+									<p className="description">
+										{__(
+											'Also applies to folders inside this one. Private folders are never listed.',
+											'media-manager'
+										)}
+									</p>
 								</fieldset>
 							</>
 						)}
