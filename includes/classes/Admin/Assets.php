@@ -265,11 +265,11 @@ class Assets {
 				'loading'             => __( 'Loading folders…', 'media-manager' ),
 				'empty'               => __( 'No folders yet.', 'media-manager' ),
 				'privateConfirmEnter' => __(
-					'Moving into a private folder replaces all public folder relationships and stores files outside the public web root. Continue?',
+					'Moving into a private folder replaces all public folder relationships and stores files outside the public web root. Other library entries that share these files, such as other languages, move with them. Continue?',
 					'media-manager'
 				),
 				'privateConfirmLeave' => __(
-					'Leaving private storage makes these files publicly reachable again. Continue?',
+					'Leaving private storage makes these files publicly reachable again, along with any library entries that share them, such as other languages. Continue?',
 					'media-manager'
 				),
 			],

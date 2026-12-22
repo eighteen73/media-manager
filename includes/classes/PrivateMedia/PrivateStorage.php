@@ -236,7 +236,7 @@ class PrivateStorage {
 		$actual   = filesize( $destination );
 
 		if ( false === $expected || false === $actual || (int) $expected !== (int) $actual ) {
-			wp_delete_file( $destination );
+			self::remove( $destination );
 			return new WP_Error(
 				'media_manager_private_verify_failed',
 				__( 'Private storage copy failed verification.', 'media-manager' ),
@@ -246,7 +246,7 @@ class PrivateStorage {
 
 		$real = realpath( $destination );
 		if ( false === $real || ! $this->is_contained( $real ) ) {
-			wp_delete_file( $destination );
+			self::remove( $destination );
 			return new WP_Error(
 				'media_manager_private_storage_path',
 				__( 'Private destination failed containment checks.', 'media-manager' ),
@@ -294,7 +294,7 @@ class PrivateStorage {
 		$actual   = filesize( $dest );
 
 		if ( false === $expected || false === $actual || (int) $expected !== (int) $actual ) {
-			wp_delete_file( $dest );
+			self::remove( $dest );
 			return new WP_Error(
 				'media_manager_public_verify_failed',
 				__( 'Public storage copy failed verification.', 'media-manager' ),
@@ -303,6 +303,25 @@ class PrivateStorage {
 		}
 
 		return true;
+	}
+
+	/**
+	 * Delete a file, whoever else thinks it's needed. Callers check that first.
+	 *
+	 * Not wp_delete_file(): WPML and Polylang use its filter to refuse while any
+	 * attachment points at the file, and core doesn't say that it was refused.
+	 *
+	 * @param string $path Absolute path.
+	 * @return bool Whether it has gone.
+	 */
+	public static function remove( string $path ): bool {
+		if ( is_file( $path ) ) {
+			// phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.PHP.NoSilencedErrors.Discouraged -- The result is checked.
+			@unlink( $path );
+			clearstatcache( true, $path );
+		}
+
+		return ! is_file( $path );
 	}
 
 	/**
@@ -335,7 +354,7 @@ class PrivateStorage {
 			);
 		}
 
-		if ( ! wp_delete_file( $real ) ) {
+		if ( ! self::remove( $real ) ) {
 			return new WP_Error(
 				'media_manager_private_delete_failed',
 				__( 'Unable to delete a private media file.', 'media-manager' ),

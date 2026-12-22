@@ -12,7 +12,6 @@ use Eighteen73\MediaManager\Permissions\AccessPolicy;
 use Eighteen73\MediaManager\Permissions\AclCache;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
 use Eighteen73\MediaManager\PrivateMedia\PrivateStorage;
-use Eighteen73\MediaManager\PrivateMedia\StorageConfig;
 use Eighteen73\MediaManager\PrivateMedia\TransitionService;
 use WP_Error;
 
@@ -80,6 +79,13 @@ class UploadAssignment {
 	private array $assigned = [];
 
 	/**
+	 * Whether uploads are being left where they are, whatever folder they're for.
+	 *
+	 * @var bool
+	 */
+	private static bool $paused = false;
+
+	/**
 	 * Whether upload_dir override is active.
 	 *
 	 * @var bool
@@ -122,6 +128,8 @@ class UploadAssignment {
 	 */
 	public function register(): void {
 		add_filter( 'upload_dir', [ $this, 'filter_upload_dir' ], 20 );
+		add_filter( 'wp_handle_upload_prefilter', [ $this, 'refuse_without_storage' ] );
+		add_filter( 'wp_handle_sideload_prefilter', [ $this, 'refuse_without_storage' ] );
 		add_action( 'add_attachment', [ $this, 'on_add_attachment' ] );
 		add_action( 'rest_after_insert_attachment', [ $this, 'on_rest_insert' ], 10, 3 );
 	}
@@ -134,30 +142,14 @@ class UploadAssignment {
 	 */
 	public function filter_upload_dir( array $uploads ): array {
 		// StorageConfig::health() calls wp_upload_dir(); avoid re-entering this filter.
-		static $filtering = false;
-		if ( $filtering ) {
+		if ( self::$paused ) {
 			return $uploads;
 		}
 
-		$filtering = true;
+		self::$paused = true;
 
 		try {
-			$folder_id = $this->resolve_upload_folder();
-
-			if ( null === $folder_id || $folder_id < 1 ) {
-				return $uploads;
-			}
-
-			if ( ! $this->access->can_assign_folders() || ! $this->access->can_access_folder( $folder_id ) ) {
-				return $uploads;
-			}
-
-			$policy = $this->policy->get_effective( $folder_id );
-			if ( is_wp_error( $policy ) || empty( $policy['is_private'] ) ) {
-				return $uploads;
-			}
-
-			if ( ! ( new StorageConfig() )->is_ready() ) {
+			if ( ! $this->is_private_upload() ) {
 				return $uploads;
 			}
 
@@ -184,7 +176,54 @@ class UploadAssignment {
 
 			return $uploads;
 		} finally {
-			$filtering = false;
+			self::$paused = false;
+		}
+	}
+
+	/**
+	 * Whether the current upload is going into a private folder.
+	 *
+	 * @return bool
+	 */
+	private function is_private_upload(): bool {
+		$folder_id = $this->resolve_upload_folder();
+
+		if ( null === $folder_id || $folder_id < 1 || ! $this->access->can_assign_folders() || ! $this->access->can_access_folder( $folder_id ) ) {
+			return false;
+		}
+
+		$policy = $this->policy->get_effective( $folder_id );
+
+		return ! is_wp_error( $policy ) && ! empty( $policy['is_private'] );
+	}
+
+	/**
+	 * Refuse a file meant for a private folder when it would be saved publicly.
+	 *
+	 * @param array $file File being uploaded.
+	 * @return array
+	 */
+	public function refuse_without_storage( $file ) {
+		if ( is_array( $file ) && empty( $file['error'] ) && $this->is_private_upload() && is_wp_error( $this->storage->site_root() ) ) {
+			$file['error'] = __( 'This folder is private, but private storage isn’t available, so the file wasn’t uploaded. Check Settings → Media Manager.', 'media-manager' );
+		}
+
+		return $file;
+	}
+
+	/**
+	 * The public uploads folder, even during an upload to private storage.
+	 *
+	 * @return string Absolute path without a trailing slash.
+	 */
+	public static function public_basedir(): string {
+		$was          = self::$paused;
+		self::$paused = true;
+
+		try {
+			return untrailingslashit( (string) wp_get_upload_dir()['basedir'] );
+		} finally {
+			self::$paused = $was;
 		}
 	}
 

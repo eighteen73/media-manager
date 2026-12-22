@@ -250,6 +250,18 @@ class AssignmentsController extends WP_REST_Controller {
 
 			$is_private = $this->transitions->is_private( $attachment_id );
 
+			// Attachments that share the file move with it.
+			foreach ( $target_private || $is_private ? $this->transitions->linked( $attachment_id ) : [] as $linked ) {
+				if ( ! current_user_can( 'edit_post', $linked ) || ! $this->access->can_view_attachment( $linked ) ) {
+					$errors[ $attachment_id ] = sprintf(
+						/* translators: %d: attachment ID */
+						__( 'Another media item that you cannot edit (#%d) uses the same file.', 'media-manager' ),
+						$linked
+					);
+					continue 2;
+				}
+			}
+
 			if ( $target_private && ! $is_private ) {
 				$needs_enter = true;
 			}

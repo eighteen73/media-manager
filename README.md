@@ -106,6 +106,14 @@ wp media-manager bin delete 123              # Or --all. Can't be undone
 
 Restore or delete everything in the bin before removing the plugin. Binned files are in `media-manager-bin` inside private storage, laid out like uploads.
 
+#### Private files on multilingual sites
+
+WPML and Polylang add a library entry for each language, usually all sharing one file. There's only one file to protect, so entries that share it are always private or public together, and always in the same private folder:
+
+- Moving one language's entry into or out of a private folder moves the others too. The person doing it must be able to edit all of them.
+- A language added after a file was made private is private from the start.
+- A translation with a file of its own is separate. Move it as well if it should be private.
+
 #### Private storage and deployments
 
 Private folders and the bin both keep files in private storage, which is `private` in the project's root by default. With Deployer, or anything else that puts each release in a new folder, that folder must be shared between releases or **its files are lost when old releases are cleared**:
@@ -182,6 +190,10 @@ npx @wp-playground/cli server --auto-mount
 - **New:** Settings → Media Manager shows an error if private storage is inside a release folder that deployments replace. See [Private storage and deployments](#private-storage-and-deployments).
 - **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`. Library entries that share a file, as WPML and Polylang create, are judged together.
 - **Change:** the warning before deleting media now also covers ACF and other custom fields, term and user images, widgets, theme settings and uploads hard-coded in the theme. Posts in the Trash now count as a use, and are labelled. A bulk delete is checked in one pass instead of one file at a time.
+- **Fix:** with WPML or Polylang active, making a file private left the public copy and its resized versions in uploads, still reachable at their old addresses, and other languages' entries stayed public. Every copy is now removed, entries that share a file move together, and a file isn't marked private if its public copy can't be deleted. Copies left by earlier versions are removed when the plugin updates, or when a private folder is saved. See [Private files on multilingual sites](#private-files-on-multilingual-sites).
+- **Fix:** files made private now take their WebP and AVIF copies, and the originals of edited images, with them. These stayed public before.
+- **Fix:** an upload to a private folder is refused if private storage isn't available. It was saved publicly and marked as private.
+- **Fix:** new uploads can't take the same path as a private file, and a move that would overwrite another item's file is refused.
 - **Fix:** going back to **All files** wasn't remembered, so the Media Library reopened the last folder instead.
 - **Fix:** the warning no longer reports `photo.jpg` as in use because `photo-edited.jpg` is.
 - **Fix:** permanently deleting a private file left the original in private storage. Only its resized copies were deleted. Originals left behind by earlier deletions aren't removed.
