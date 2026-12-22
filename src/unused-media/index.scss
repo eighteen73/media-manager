@@ -57,11 +57,14 @@
 }
 
 .media-manager-unused__tabs .components-tab-panel__tab-content {
-	padding-block-start: 16px;
+	padding-block-start: 12px;
 }
 
 .media-manager-unused__summary {
 	margin: 0 0 12px;
+	/* The same height as the selection bar that replaces it, so the list doesn't jump. */
+	line-height: 1.5;
+	padding-block: 12px;
 }
 
 .media-manager-unused__selection {
@@ -70,9 +73,7 @@
 	box-shadow: 0 0 0 1px #c3c4c7;
 	/* Stays in view while scrolling through the selected rows. */
 	inset-block-start: calc(var(--wp-admin--admin-bar--height, 32px) + 1px);
-	/* Takes up the same space as the summary it replaces, so the list doesn't jump. */
-	margin-block: -8px 4px;
-	padding: 8px 12px;
+	padding-inline: 16px;
 	position: sticky;
 	z-index: 2;
 
