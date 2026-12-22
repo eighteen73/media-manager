@@ -7,15 +7,21 @@
 
 namespace Eighteen73\MediaManager\PrivateMedia;
 
+use Eighteen73\MediaManager\Bin\AttachmentFiles;
 use Eighteen73\MediaManager\Folders\FolderRepository;
+use Eighteen73\MediaManager\Folders\UploadAssignment;
 use Eighteen73\MediaManager\Permissions\AclCache;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
+use Eighteen73\MediaManager\Usage\LinkedMedia;
 use WP_Error;
 
 defined( 'ABSPATH' ) || exit;
 
 /**
  * Moves attachments between public uploads and private storage.
+ *
+ * Attachments that point at the same file, such as one per language from WPML or
+ * Polylang, always move together: there's one file, so it's private for all or none.
  */
 class TransitionService {
 
@@ -170,116 +176,205 @@ class TransitionService {
 			);
 		}
 
-		$this->repair_attached_file_meta( $attachment_id );
+		$main    = $this->repair_attached_file_meta( $attachment_id );
+		$group   = array_merge( [ $attachment_id ], $this->linked( $attachment_id ) );
+		$private = $this->is_private( $attachment_id );
 
-		// Already private: keep exclusive membership and clear a stale failed journal.
-		if ( $this->is_private( $attachment_id ) ) {
-			$this->clear_completed_journal( $attachment_id );
-			$result = $this->repository->set_attachment_folders( $attachment_id, [ $folder_id ], false );
-			return is_wp_error( $result ) ? $result : true;
-		}
-
-		if ( $this->is_blocked( $attachment_id ) ) {
-			return new WP_Error(
-				'media_manager_transition_blocked',
-				__( 'This media item has an incomplete private transition and cannot be moved yet.', 'media-manager' ),
-				[ 'status' => 409 ]
-			);
+		foreach ( $private ? [] : $group as $id ) {
+			if ( $this->is_blocked( $id ) ) {
+				return $this->blocked_error();
+			}
 		}
 
 		// Retry after a failed attempt: drop the stale journal first.
 		$this->clear_completed_journal( $attachment_id );
 
-		$files = $this->attachment_files( $attachment_id );
+		$files = $this->public_files( $group );
 
-		if ( is_wp_error( $files ) ) {
+		if ( ! $private && ! isset( $files[ $main ] ) ) {
 			// Files may already live in private storage from a prior partial move.
-			$recovered = $this->recover_private_if_present( $attachment_id, $folder_id );
-			return is_wp_error( $recovered ) ? $files : $recovered;
-		}
-
-		$lock = wp_generate_password( 12, false, false );
-		$this->write_journal(
-			$attachment_id,
-			[
-				'requested'  => 'private',
-				'observed'   => 'public',
-				'phase'      => 'queued',
-				'lock'       => $lock,
-				'folder_id'  => $folder_id,
-				'files'      => $files,
-				'error'      => '',
-				'updated_at' => time(),
-			]
-		);
-
-		$this->write_journal( $attachment_id, [ 'phase' => 'copying' ] );
-
-		$copied = [];
-
-		foreach ( $files as $relative => $source ) {
-			$result = $this->storage->copy_from( $source, $relative );
-			if ( is_wp_error( $result ) ) {
-				$this->rollback_private_copies( $copied );
-				$this->fail( $attachment_id, $result->get_error_message() );
-				return $result;
-			}
-			$copied[] = $relative;
-		}
-
-		$this->write_journal(
-			$attachment_id,
-			[
-				'phase'    => 'verifying',
-				'observed' => 'mixed',
-			]
-		);
-
-		foreach ( $files as $relative => $source ) {
-			$dest = $this->storage->absolute_path( $relative );
-			if ( is_wp_error( $dest ) || ! is_file( $dest ) || filesize( $dest ) !== filesize( $source ) ) {
-				$this->rollback_private_copies( $copied );
-				$error = new WP_Error(
-					'media_manager_private_verify_failed',
-					__( 'Private storage verification failed.', 'media-manager' ),
-					[ 'status' => 500 ]
+			if ( '' === $main || is_wp_error( $this->storage->resolve_existing_path( $main ) ) ) {
+				return new WP_Error(
+					'media_manager_missing_attachment_file',
+					__( 'Attachment file is missing.', 'media-manager' ),
+					[ 'status' => 404 ]
 				);
-				$this->fail( $attachment_id, $error->get_error_message() );
-				return $error;
+			}
+			$private = true;
+		}
+
+		if ( $files ) {
+			// When it's private already, this removes public copies that were left behind.
+			$moved = $private
+				? $this->remove_leftovers( $group, $files )
+				: $this->move_to_private( $attachment_id, $group, $files, $main, $folder_id );
+			if ( is_wp_error( $moved ) ) {
+				return $moved;
 			}
 		}
 
-		$this->write_journal( $attachment_id, [ 'phase' => 'committing' ] );
-
-		foreach ( $files as $relative => $source ) {
-			$real = realpath( $source );
-			if ( $real && is_file( $real ) ) {
-				wp_delete_file( $real );
-			}
+		$marked = $this->mark_private( $group, $folder_id );
+		if ( is_wp_error( $marked ) ) {
+			$this->fail( $attachment_id, $marked->get_error_message() );
+			return $marked;
 		}
 
-		update_post_meta( $attachment_id, self::META_IS_PRIVATE, 1 );
-		$this->token( $attachment_id );
-
-		$assigned = $this->repository->set_attachment_folders( $attachment_id, [ $folder_id ], false );
-		if ( is_wp_error( $assigned ) ) {
-			$this->fail( $attachment_id, $assigned->get_error_message() );
-			return $assigned;
+		if ( ! $private ) {
+			$this->write_journal(
+				$attachment_id,
+				[
+					'phase'    => 'completed',
+					'observed' => 'private',
+					'error'    => '',
+				]
+			);
 		}
-
-		$this->write_journal(
-			$attachment_id,
-			[
-				'phase'      => 'completed',
-				'observed'   => 'private',
-				'error'      => '',
-				'updated_at' => time(),
-			]
-		);
-
-		AclCache::invalidate_site();
 
 		return true;
+	}
+
+	/**
+	 * Move public files into private storage.
+	 *
+	 * @param int                   $attachment_id Attachment ID.
+	 * @param int[]                 $group         It, and the others that share its file.
+	 * @param array<string, string> $files         Relative path => absolute path.
+	 * @param string                $main          Relative path of the main file.
+	 * @param int                   $folder_id     Private folder ID.
+	 * @return true|WP_Error
+	 */
+	private function move_to_private( int $attachment_id, array $group, array $files, string $main, int $folder_id ) {
+		$needed = $this->needed_by_others( array_keys( $files ), $group );
+
+		if ( isset( $needed['public'][ $main ] ) ) {
+			return new WP_Error(
+				'media_manager_file_in_use',
+				sprintf(
+					/* translators: %d: attachment ID */
+					__( 'Another public media item (#%d) uses the same file, so it can’t be made private.', 'media-manager' ),
+					$needed['public'][ $main ]
+				),
+				[ 'status' => 409 ]
+			);
+		}
+
+		$this->write_journal(
+			$attachment_id,
+			[
+				'requested' => 'private',
+				'observed'  => 'public',
+				'phase'     => 'copying',
+				'lock'      => wp_generate_password( 12, false, false ),
+				'folder_id' => $folder_id,
+				'files'     => $files,
+				'error'     => '',
+			]
+		);
+
+		$copied = [];
+		$error  = null;
+
+		foreach ( $files as $relative => $source ) {
+			$existing = $this->storage->resolve_existing_path( $relative );
+			$existing = is_wp_error( $existing ) ? '' : $existing;
+
+			if ( '' !== $existing && self::is_identical( $source, $existing ) ) {
+				continue;
+			}
+			if ( '' !== $existing && isset( $needed['private'][ $relative ] ) ) {
+				$error = $this->name_taken_error( $needed['private'][ $relative ] );
+				break;
+			}
+
+			$result = $this->storage->copy_from( $source, $relative );
+			if ( is_wp_error( $result ) ) {
+				$error = $result;
+				break;
+			}
+			if ( '' === $existing ) {
+				$copied[] = $relative;
+			}
+		}
+
+		if ( ! $error ) {
+			$this->write_journal(
+				$attachment_id,
+				[
+					'phase'    => 'committing',
+					'observed' => 'mixed',
+				]
+			);
+			$error = $this->remove_public( array_diff_key( $files, $needed['public'] ) );
+		}
+
+		if ( $error ) {
+			// Only once every public file is known to be back.
+			if ( count( $files ) === count( array_filter( $files, 'is_file' ) ) ) {
+				array_map( [ $this->storage, 'delete' ], $copied );
+			}
+			$this->fail( $attachment_id, $error->get_error_message() );
+			return $error;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Remove public copies of files that are already private.
+	 *
+	 * Earlier versions left them behind when a translation plugin refused to let them be deleted.
+	 *
+	 * @param int[]                 $group Attachments that share the file.
+	 * @param array<string, string> $files Relative path => absolute path.
+	 * @return true|WP_Error
+	 */
+	private function remove_leftovers( array $group, array $files ) {
+		$files = array_diff_key( $files, $this->needed_by_others( array_keys( $files ), $group )['public'] );
+
+		foreach ( $files as $relative => $source ) {
+			$existing = $this->storage->resolve_existing_path( $relative );
+			if ( is_wp_error( $existing ) ) {
+				$copied = $this->storage->copy_from( $source, $relative );
+				if ( is_wp_error( $copied ) ) {
+					return $copied;
+				}
+			} elseif ( ! self::is_identical( $source, $existing ) ) {
+				// Something else that has the same name.
+				unset( $files[ $relative ] );
+			}
+		}
+
+		return $this->remove_public( $files ) ?? true;
+	}
+
+	/**
+	 * Delete public files that have been copied to private storage, or put them all back.
+	 *
+	 * @param array<string, string> $files Relative path => absolute path.
+	 * @return WP_Error|null Null when every one has gone.
+	 */
+	private function remove_public( array $files ): ?WP_Error {
+		$removed = [];
+
+		foreach ( $files as $relative => $path ) {
+			if ( ! PrivateStorage::remove( $path ) ) {
+				foreach ( $removed as $done ) {
+					$this->storage->copy_to_public( $done, $files[ $done ] );
+				}
+				return new WP_Error(
+					'media_manager_public_delete_failed',
+					sprintf(
+						/* translators: %s: path of a file in uploads */
+						__( 'The public file %s couldn’t be deleted, so this media item hasn’t been made private. Check the folder’s permissions.', 'media-manager' ),
+						$relative
+					),
+					[ 'status' => 500 ]
+				);
+			}
+			$removed[] = $relative;
+		}
+
+		return null;
 	}
 
 	/**
@@ -290,7 +385,7 @@ class TransitionService {
 	 * @return true|WP_Error
 	 */
 	public function leave_private( int $attachment_id, array $folder_ids = [] ) {
-		$this->repair_attached_file_meta( $attachment_id );
+		$main = $this->repair_attached_file_meta( $attachment_id );
 
 		if ( ! $this->is_private( $attachment_id ) ) {
 			$this->clear_completed_journal( $attachment_id );
@@ -298,12 +393,12 @@ class TransitionService {
 			return is_wp_error( $result ) ? $result : true;
 		}
 
-		if ( $this->is_blocked( $attachment_id ) ) {
-			return new WP_Error(
-				'media_manager_transition_blocked',
-				__( 'This media item has an incomplete private transition and cannot be moved yet.', 'media-manager' ),
-				[ 'status' => 409 ]
-			);
+		$group = array_merge( [ $attachment_id ], $this->linked( $attachment_id ) );
+
+		foreach ( $group as $id ) {
+			if ( $this->is_blocked( $id ) ) {
+				return $this->blocked_error();
+			}
 		}
 
 		foreach ( $folder_ids as $folder_id ) {
@@ -320,81 +415,75 @@ class TransitionService {
 			}
 		}
 
-		$files   = $this->attachment_relative_files( $attachment_id );
-		$uploads = wp_upload_dir();
-
-		if ( ! empty( $uploads['error'] ) ) {
-			return new WP_Error(
-				'media_manager_uploads_unavailable',
-				(string) $uploads['error'],
-				[ 'status' => 500 ]
-			);
+		$source = $this->storage->resolve_existing_path( $main );
+		if ( is_wp_error( $source ) ) {
+			$this->fail( $attachment_id, $source->get_error_message() );
+			return $source;
 		}
 
-		$lock = wp_generate_password( 12, false, false );
+		$basedir = UploadAssignment::public_basedir();
+		$files   = $this->private_files( $group );
+		$needed  = $this->needed_by_others( array_keys( $files ), $group );
+
 		$this->write_journal(
 			$attachment_id,
 			[
 				'requested'  => 'public',
 				'observed'   => 'private',
-				'phase'      => 'queued',
-				'lock'       => $lock,
+				'phase'      => 'copying',
+				'lock'       => wp_generate_password( 12, false, false ),
 				'folder_ids' => $folder_ids,
-				'files'      => $files,
+				'files'      => array_keys( $files ),
 				'error'      => '',
-				'updated_at' => time(),
 			]
 		);
-
-		$this->write_journal( $attachment_id, [ 'phase' => 'copying' ] );
 
 		$copied = [];
 
-		foreach ( $files as $relative ) {
-			$dest   = trailingslashit( $uploads['basedir'] ) . ltrim( $relative, '/' );
-			$result = $this->storage->copy_to_public( $relative, $dest );
+		foreach ( $files as $relative => $source ) {
+			$dest   = $basedir . '/' . $relative;
+			$exists = is_file( $dest );
+
+			if ( $exists && self::is_identical( $source, $dest ) ) {
+				continue;
+			}
+
+			$result = $exists && isset( $needed['public'][ $relative ] )
+				? $this->name_taken_error( $needed['public'][ $relative ] )
+				: $this->storage->copy_to_public( $relative, $dest );
+
 			if ( is_wp_error( $result ) ) {
-				foreach ( $copied as $path ) {
-					wp_delete_file( $path );
-				}
+				array_map( [ PrivateStorage::class, 'remove' ], $copied );
 				$this->fail( $attachment_id, $result->get_error_message() );
 				return $result;
 			}
-			$copied[] = $dest;
-		}
-
-		$this->write_journal(
-			$attachment_id,
-			[
-				'phase'    => 'committing',
-				'observed' => 'mixed',
-			]
-		);
-
-		foreach ( $files as $relative ) {
-			$deleted = $this->storage->delete( $relative );
-			if ( is_wp_error( $deleted ) ) {
-				$this->fail( $attachment_id, $deleted->get_error_message() );
-				return $deleted;
+			if ( ! $exists ) {
+				$copied[] = $dest;
 			}
 		}
 
-		delete_post_meta( $attachment_id, self::META_IS_PRIVATE );
-		$this->rotate_token( $attachment_id );
+		foreach ( $group as $id ) {
+			delete_post_meta( $id, self::META_IS_PRIVATE );
+			$this->rotate_token( $id );
 
-		$assigned = $this->repository->set_attachment_folders( $attachment_id, $folder_ids, false );
-		if ( is_wp_error( $assigned ) ) {
-			$this->fail( $attachment_id, $assigned->get_error_message() );
-			return $assigned;
+			$assigned = $this->repository->set_attachment_folders( $id, $folder_ids, false );
+			if ( is_wp_error( $assigned ) ) {
+				$this->fail( $attachment_id, $assigned->get_error_message() );
+				return $assigned;
+			}
+		}
+
+		// The files are public now, so a private copy that can't be deleted does no harm.
+		foreach ( array_keys( array_diff_key( $files, $needed['private'] ) ) as $relative ) {
+			$this->storage->delete( $relative );
 		}
 
 		$this->write_journal(
 			$attachment_id,
 			[
-				'phase'      => 'completed',
-				'observed'   => 'public',
-				'error'      => '',
-				'updated_at' => time(),
+				'phase'    => 'completed',
+				'observed' => 'public',
+				'error'    => '',
 			]
 		);
 
@@ -411,13 +500,114 @@ class TransitionService {
 	 * @return true|WP_Error
 	 */
 	public function mark_uploaded_private( int $attachment_id, int $folder_id ) {
-		update_post_meta( $attachment_id, self::META_IS_PRIVATE, 1 );
-		$this->token( $attachment_id );
-		$result = $this->repository->set_attachment_folders( $attachment_id, [ $folder_id ], false );
-		if ( is_wp_error( $result ) ) {
-			return $result;
+		$file = $this->repair_attached_file_meta( $attachment_id );
+		if ( is_file( UploadAssignment::public_basedir() . '/' . $file ) && is_wp_error( $this->storage->resolve_existing_path( $file ) ) ) {
+			// It was saved in uploads after all.
+			return $this->enter_private( $attachment_id, $folder_id );
 		}
+
+		// Before looking for the others: only then can they be told from public files.
+		update_post_meta( $attachment_id, self::META_IS_PRIVATE, 1 );
+
+		return $this->mark_private( array_merge( [ $attachment_id ], $this->linked( $attachment_id ) ), $folder_id );
+	}
+
+	/**
+	 * Make an attachment private if it was given a file that's private already.
+	 *
+	 * Translation plugins do this when they add a language to a private media item.
+	 *
+	 * @param int $attachment_id Attachment ID.
+	 * @return void
+	 */
+	public function follow_private_file( int $attachment_id ): void {
+		$file = $this->normalize_relative_path( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) );
+
+		if ( '' === $file
+			|| $this->is_private( $attachment_id )
+			|| is_wp_error( $this->storage->resolve_existing_path( $file ) )
+			|| is_file( UploadAssignment::public_basedir() . '/' . $file ) ) {
+			return;
+		}
+
+		foreach ( $this->linked( $attachment_id ) as $id ) {
+			if ( $this->is_private( $id ) ) {
+				update_post_meta( $attachment_id, self::META_IS_PRIVATE, 1 );
+				$this->token( $attachment_id );
+				$this->repository->set_attachment_folders( $attachment_id, $this->repository->attachment_folder_ids( $id ), false );
+				AclCache::invalidate_site();
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Other attachments that share an attachment's file, and so move with it.
+	 *
+	 * @param int $attachment_id Attachment ID.
+	 * @return int[]
+	 */
+	public function linked( int $attachment_id ): array {
+		$file = $this->normalize_relative_path( (string) get_post_meta( $attachment_id, '_wp_attached_file', true ) );
+		if ( '' === $file ) {
+			return [];
+		}
+
+		$private = $this->is_private( $attachment_id );
+		$linked  = [];
+
+		foreach ( array_keys( AttachmentFiles::references( [ $file ] ) ) as $id ) {
+			if ( $id !== $attachment_id
+				&& get_post_meta( $id, '_wp_attached_file', true ) === $file
+				&& ( $this->is_private( $id ) === $private || $this->is_one_file( $file, $attachment_id, $id ) ) ) {
+				$linked[] = $id;
+			}
+		}
+
+		return $linked;
+	}
+
+	/**
+	 * Whether a private attachment and a public one with the same path mean the same file.
+	 *
+	 * They might not: a public upload could take the name of a file that had been made private.
+	 *
+	 * @param string $file Relative path.
+	 * @param int    $one  Attachment ID.
+	 * @param int    $two  Attachment ID.
+	 * @return bool
+	 */
+	private function is_one_file( string $file, int $one, int $two ): bool {
+		$public  = UploadAssignment::public_basedir() . '/' . $file;
+		$private = $this->storage->resolve_existing_path( $file );
+
+		if ( is_wp_error( $private ) || ! is_file( $public ) ) {
+			return true;
+		}
+
+		return self::is_identical( $public, $private ) && in_array( $two, LinkedMedia::build()->translations( $one ), true );
+	}
+
+	/**
+	 * Mark attachments as private, in one folder.
+	 *
+	 * @param int[] $ids       Attachment IDs.
+	 * @param int   $folder_id Private folder ID.
+	 * @return true|WP_Error
+	 */
+	private function mark_private( array $ids, int $folder_id ) {
+		foreach ( $ids as $id ) {
+			update_post_meta( $id, self::META_IS_PRIVATE, 1 );
+			$this->token( $id );
+
+			$assigned = $this->repository->set_attachment_folders( $id, [ $folder_id ], false );
+			if ( is_wp_error( $assigned ) ) {
+				return $assigned;
+			}
+		}
+
 		AclCache::invalidate_site();
+
 		return true;
 	}
 
@@ -436,7 +626,9 @@ class TransitionService {
 			if ( $make_private ) {
 				$result = $this->enter_private( $attachment_id, $folder_id );
 			} else {
-				$result = $this->leave_private( $attachment_id, [ $folder_id ] );
+				$result = $this->is_kept_private( $attachment_id, $folder_id )
+					? new WP_Error( 'media_manager_still_private_folder', __( 'Another media item that uses this file is in a different private folder.', 'media-manager' ) )
+					: $this->leave_private( $attachment_id, [ $folder_id ] );
 			}
 
 			if ( is_wp_error( $result ) ) {
@@ -600,54 +792,20 @@ class TransitionService {
 	}
 
 	/**
-	 * Absolute file map relative => absolute for a public attachment.
+	 * Attachments' files that are in uploads.
 	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return array<string, string>|WP_Error
+	 * @param int[] $ids Attachment IDs.
+	 * @return array<string, string> Relative path => absolute path.
 	 */
-	private function attachment_files( int $attachment_id ) {
-		$relative = $this->repair_attached_file_meta( $attachment_id );
-		$uploads  = wp_upload_dir();
-		$basedir  = trailingslashit( $uploads['basedir'] );
-		$file     = $relative ? $basedir . $relative : get_attached_file( $attachment_id, true );
+	private function public_files( array $ids ): array {
+		$basedir = UploadAssignment::public_basedir();
+		$files   = [];
 
-		if ( ! $file || ! is_readable( $file ) ) {
-			return new WP_Error(
-				'media_manager_missing_attachment_file',
-				__( 'Attachment file is missing.', 'media-manager' ),
-				[ 'status' => 404 ]
-			);
-		}
-
-		$relative = $this->normalize_relative_path( (string) $file );
-		if ( '' === $relative ) {
-			$relative = ltrim( str_replace( $basedir, '', (string) $file ), '/' );
-		}
-		$files = [ $relative => $file ];
-
-		$meta = wp_get_attachment_metadata( $attachment_id );
-		if ( ! empty( $meta['sizes'] ) && is_array( $meta['sizes'] ) ) {
-			$dir = trailingslashit( dirname( $relative ) );
-			foreach ( $meta['sizes'] as $size ) {
-				if ( empty( $size['file'] ) ) {
-					continue;
+		foreach ( $ids as $id ) {
+			foreach ( AttachmentFiles::of( $id ) as $file ) {
+				if ( is_file( $basedir . '/' . $file ) ) {
+					$files[ $file ] = $basedir . '/' . $file;
 				}
-				$size_rel = ( '.' === dirname( $relative ) ? '' : $dir ) . $size['file'];
-				$size_rel = ltrim( str_replace( '\\', '/', $size_rel ), '/' );
-				$abs      = $basedir . $size_rel;
-				if ( is_readable( $abs ) ) {
-					$files[ $size_rel ] = $abs;
-				}
-			}
-		}
-
-		if ( ! empty( $meta['original_image'] ) ) {
-			$dir      = trailingslashit( dirname( $relative ) );
-			$orig_rel = ( '.' === dirname( $relative ) ? '' : $dir ) . $meta['original_image'];
-			$orig_rel = ltrim( str_replace( '\\', '/', $orig_rel ), '/' );
-			$abs      = $basedir . $orig_rel;
-			if ( is_readable( $abs ) ) {
-				$files[ $orig_rel ] = $abs;
 			}
 		}
 
@@ -655,32 +813,108 @@ class TransitionService {
 	}
 
 	/**
-	 * Relative paths for a private attachment.
+	 * Attachments' files that are in private storage.
 	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return string[]
+	 * @param int[] $ids Attachment IDs.
+	 * @return array<string, string> Relative path => absolute path.
 	 */
-	private function attachment_relative_files( int $attachment_id ): array {
-		$file  = $this->repair_attached_file_meta( $attachment_id );
-		$files = $file ? [ $file ] : [];
+	private function private_files( array $ids ): array {
+		$files = [];
 
-		$meta = wp_get_attachment_metadata( $attachment_id );
-		if ( ! empty( $meta['sizes'] ) && is_array( $meta['sizes'] ) && $file ) {
-			$dir = trailingslashit( dirname( $file ) );
-			foreach ( $meta['sizes'] as $size ) {
-				if ( empty( $size['file'] ) ) {
-					continue;
+		foreach ( $ids as $id ) {
+			foreach ( AttachmentFiles::of( $id ) as $file ) {
+				$path = $this->storage->resolve_existing_path( $file );
+				if ( ! is_wp_error( $path ) ) {
+					$files[ $file ] = $path;
 				}
-				$files[] = ltrim( ( '.' === dirname( $file ) ? '' : $dir ) . $size['file'], '/' );
 			}
 		}
 
-		if ( ! empty( $meta['original_image'] ) && $file ) {
-			$dir     = trailingslashit( dirname( $file ) );
-			$files[] = ltrim( ( '.' === dirname( $file ) ? '' : $dir ) . $meta['original_image'], '/' );
+		return $files;
+	}
+
+	/**
+	 * Which files attachments outside a group refer to, such as a resized copy that's also in the library itself.
+	 *
+	 * @param string[] $files Relative paths.
+	 * @param int[]    $group Attachment IDs.
+	 * @return array{public: array<string, int>, private: array<string, int>} Relative path => attachment ID.
+	 */
+	private function needed_by_others( array $files, array $group ): array {
+		$needed = [
+			'public'  => [],
+			'private' => [],
+		];
+
+		foreach ( AttachmentFiles::references( $files ) as $id => $shared ) {
+			if ( ! in_array( $id, $group, true ) ) {
+				$needed[ $this->is_private( $id ) ? 'private' : 'public' ] += array_fill_keys( $shared, $id );
+			}
 		}
 
-		return array_values( array_unique( $files ) );
+		return $needed;
+	}
+
+	/**
+	 * Whether an attachment's file has to stay private when a folder becomes public.
+	 *
+	 * @param int $attachment_id Attachment ID.
+	 * @param int $folder_id     Folder that's now public.
+	 * @return bool
+	 */
+	private function is_kept_private( int $attachment_id, int $folder_id ): bool {
+		foreach ( $this->linked( $attachment_id ) as $id ) {
+			foreach ( $this->repository->attachment_folder_ids( $id ) as $other ) {
+				$policy = (int) $other === $folder_id ? [] : $this->policy->get_effective( (int) $other );
+				if ( is_wp_error( $policy ) || ! empty( $policy['is_private'] ) ) {
+					return true;
+				}
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Whether two files have the same contents.
+	 *
+	 * @param string $one Absolute path.
+	 * @param string $two Absolute path.
+	 * @return bool
+	 */
+	private static function is_identical( string $one, string $two ): bool {
+		return filesize( $one ) === filesize( $two ) && hash_file( 'sha256', $one ) === hash_file( 'sha256', $two );
+	}
+
+	/**
+	 * Error for a move that would overwrite another attachment's file.
+	 *
+	 * @param int $attachment_id Attachment that has the name.
+	 * @return WP_Error
+	 */
+	private function name_taken_error( int $attachment_id ): WP_Error {
+		return new WP_Error(
+			'media_manager_name_taken',
+			sprintf(
+				/* translators: %d: attachment ID */
+				__( 'A different file with the same name (#%d) is already there. Upload this one again under another name.', 'media-manager' ),
+				$attachment_id
+			),
+			[ 'status' => 409 ]
+		);
+	}
+
+	/**
+	 * Error for an attachment that's part-way through a move.
+	 *
+	 * @return WP_Error
+	 */
+	private function blocked_error(): WP_Error {
+		return new WP_Error(
+			'media_manager_transition_blocked',
+			__( 'This media item has an incomplete private transition and cannot be moved yet.', 'media-manager' ),
+			[ 'status' => 409 ]
+		);
 	}
 
 	/**
@@ -729,58 +963,6 @@ class TransitionService {
 		$phase = $journal['phase'] ?? '';
 		if ( in_array( $phase, [ 'completed', 'failed', '' ], true ) ) {
 			delete_post_meta( $attachment_id, self::META_JOURNAL );
-		}
-	}
-
-	/**
-	 * If public files are gone but private copies exist, mark the attachment private.
-	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @param int $folder_id     Private folder ID.
-	 * @return true|WP_Error
-	 */
-	private function recover_private_if_present( int $attachment_id, int $folder_id ) {
-		$relative = $this->repair_attached_file_meta( $attachment_id );
-		if ( '' === $relative ) {
-			return new WP_Error(
-				'media_manager_missing_attachment_file',
-				__( 'Attachment file is missing.', 'media-manager' ),
-				[ 'status' => 404 ]
-			);
-		}
-
-		$path = $this->storage->resolve_existing_path( $relative );
-		if ( is_wp_error( $path ) || ! is_file( $path ) ) {
-			return new WP_Error(
-				'media_manager_missing_attachment_file',
-				__( 'Attachment file is missing.', 'media-manager' ),
-				[ 'status' => 404 ]
-			);
-		}
-
-		update_post_meta( $attachment_id, self::META_IS_PRIVATE, 1 );
-		$this->token( $attachment_id );
-		$this->clear_completed_journal( $attachment_id );
-
-		$assigned = $this->repository->set_attachment_folders( $attachment_id, [ $folder_id ], false );
-		if ( is_wp_error( $assigned ) ) {
-			return $assigned;
-		}
-
-		AclCache::invalidate_site();
-
-		return true;
-	}
-
-	/**
-	 * Remove partially copied private files.
-	 *
-	 * @param string[] $relative_paths Relative paths.
-	 * @return void
-	 */
-	private function rollback_private_copies( array $relative_paths ): void {
-		foreach ( $relative_paths as $relative ) {
-			$this->storage->delete( $relative );
 		}
 	}
 }

@@ -9,6 +9,8 @@ namespace Eighteen73\MediaManager\PrivateMedia;
 
 use Eighteen73\MediaManager\Admin\Settings;
 
+use Eighteen73\MediaManager\Folders\UploadAssignment;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
@@ -175,8 +177,7 @@ class StorageConfig {
 		$result['path'] = $real;
 
 		$abspath        = realpath( ABSPATH );
-		$uploads        = wp_upload_dir();
-		$upload_basedir = ! empty( $uploads['basedir'] ) ? realpath( $uploads['basedir'] ) : false;
+		$upload_basedir = realpath( UploadAssignment::public_basedir() );
 
 		$outside_web                     = $abspath && 0 !== strpos( $real . DIRECTORY_SEPARATOR, $abspath . DIRECTORY_SEPARATOR );
 		$result['checks']['outside_web'] = (bool) $outside_web;

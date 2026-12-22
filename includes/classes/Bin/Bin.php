@@ -690,9 +690,8 @@ class Bin {
 			foreach ( $group as $id ) {
 				update_post_meta( $id, TransitionService::META_IS_PRIVATE, 1 );
 				$transitions->token( $id );
-				if ( isset( $private[ $id ] ) ) {
-					$transitions->mark_uploaded_private( $id, $private[ $id ] );
-				}
+				// They share one file, so they can't be in folders with different access.
+				$transitions->mark_uploaded_private( $id, $private[ $id ] ?? reset( $private ) );
 			}
 		}
 
@@ -892,5 +891,7 @@ class Bin {
 			// Tells search and caching plugins.
 			wp_transition_post_status( $new, $old, get_post( $id ) );
 		}
+
+		AttachmentFiles::forget();
 	}
 }

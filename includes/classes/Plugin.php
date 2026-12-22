@@ -23,6 +23,7 @@ use Eighteen73\MediaManager\Folders\UploadAssignment;
 use Eighteen73\MediaManager\Install\Installer;
 use Eighteen73\MediaManager\PrivateMedia\DeletionCleanup;
 use Eighteen73\MediaManager\PrivateMedia\Delivery;
+use Eighteen73\MediaManager\PrivateMedia\SharedFiles;
 use Eighteen73\MediaManager\PrivateMedia\UrlFilters;
 use Eighteen73\MediaManager\Rest\AssignmentsController;
 use Eighteen73\MediaManager\Rest\AttachmentFields;
@@ -63,6 +64,7 @@ class Plugin {
 		( new Delivery() )->register();
 		( new UrlFilters() )->register();
 		( new DeletionCleanup() )->register();
+		( new SharedFiles() )->register();
 		( new UsageStore() )->register();
 		( new Bin() )->register();
 		( new Assets() )->register();

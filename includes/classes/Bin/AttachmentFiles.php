@@ -27,6 +27,29 @@ class AttachmentFiles {
 	private ?array $similar = null;
 
 	/**
+	 * Seconds that references() can reuse what it read, so that moving many files doesn't read it for each.
+	 *
+	 * @var int
+	 */
+	private const RECENT = 5;
+
+	/**
+	 * What references() last read.
+	 *
+	 * @var array{site: int, time: float, similar: array<string, int[]>}|null
+	 */
+	private static ?array $recent = null;
+
+	/**
+	 * Read paths again next time, because one has changed.
+	 *
+	 * @return void
+	 */
+	public static function forget(): void {
+		self::$recent = null;
+	}
+
+	/**
 	 * Files that belong to some attachments and no others.
 	 *
 	 * @param int[] $ids Attachments that share a file.
@@ -106,6 +129,38 @@ class AttachmentFiles {
 	}
 
 	/**
+	 * Attachments, other than binned ones, that refer to any of these files.
+	 *
+	 * @param string[] $files Paths relative to uploads.
+	 * @return array<int, string[]> Which of the files each refers to, keyed by attachment ID.
+	 */
+	public static function references( array $files ): array {
+		$site = get_current_blog_id();
+		if ( ! self::$recent || self::$recent['site'] !== $site || microtime( true ) - self::$recent['time'] > self::RECENT ) {
+			self::$recent = [
+				'site'    => $site,
+				'time'    => microtime( true ),
+				'similar' => self::read_similar(),
+			];
+		}
+
+		$ids = [];
+		foreach ( array_unique( array_map( [ __CLASS__, 'key' ], $files ) ) as $key ) {
+			$ids = array_merge( $ids, self::$recent['similar'][ $key ] ?? [] );
+		}
+
+		$references = [];
+		foreach ( array_unique( $ids ) as $id ) {
+			$shared = array_values( array_intersect( $files, self::of( $id ) ) );
+			if ( $shared ) {
+				$references[ $id ] = $shared;
+			}
+		}
+
+		return $references;
+	}
+
+	/**
 	 * Whether a path stays inside the folder it's relative to.
 	 *
 	 * @param string $path Path.
@@ -124,18 +179,29 @@ class AttachmentFiles {
 	 */
 	private function similar(): array {
 		if ( null === $this->similar ) {
-			$this->similar = [];
-			$rows          = Database::rows(
-				"SELECT m.post_id, m.meta_value FROM {postmeta} m INNER JOIN {posts} p ON p.ID = m.post_id
-				WHERE m.meta_key = '_wp_attached_file' AND m.meta_value <> '' AND p.post_type = 'attachment' AND p.post_status <> %s",
-				[ Bin::STATUS ]
-			);
-			foreach ( $rows as $row ) {
-				$this->similar[ self::key( (string) $row->meta_value ) ][] = (int) $row->post_id;
-			}
+			$this->similar = self::read_similar();
 		}
 
 		return $this->similar;
+	}
+
+	/**
+	 * Read every attachment's path.
+	 *
+	 * @return array<string, int[]>
+	 */
+	private static function read_similar(): array {
+		$similar = [];
+		$rows    = Database::rows(
+			"SELECT m.post_id, m.meta_value FROM {postmeta} m INNER JOIN {posts} p ON p.ID = m.post_id
+			WHERE m.meta_key = '_wp_attached_file' AND m.meta_value <> '' AND p.post_type = 'attachment' AND p.post_status <> %s",
+			[ Bin::STATUS ]
+		);
+		foreach ( $rows as $row ) {
+			$similar[ self::key( (string) $row->meta_value ) ][] = (int) $row->post_id;
+		}
+
+		return $similar;
 	}
 
 	/**
