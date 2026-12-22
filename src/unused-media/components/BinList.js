@@ -1,4 +1,4 @@
-import { Button, Notice } from '@wordpress/components';
+import { Notice } from '@wordpress/components';
 import { DataViews } from '@wordpress/dataviews/wp';
 import { dateI18n, getSettings } from '@wordpress/date';
 import { useCallback, useEffect, useMemo, useState } from '@wordpress/element';
@@ -8,9 +8,11 @@ import { backup, trash } from '@wordpress/icons';
 import { fetchBin, fetchMatchingBin } from '../api';
 import { CHANGES, messageAfter, withoutProblems } from '../changes';
 import { runChange } from '../runChange';
+import useSelection, { forAllMatching } from '../useSelection';
 import ChangeAll from './ChangeAll';
 import ConfirmChange from './ConfirmChange';
 import Messages from './Messages';
+import SelectionBar from './SelectionBar';
 
 const DEFAULT_LAYOUTS = {
 	table: {},
@@ -113,14 +115,13 @@ const FIELDS = [
  */
 export default function BinList( { onCount } ) {
 	const [ view, setView ] = useState( DEFAULT_VIEW );
-	const [ selection, setSelection ] = useState( [] );
 	const [ result, setResult ] = useState( { items: [], total: 0 } );
 	const [ isLoading, setIsLoading ] = useState( true );
 	const [ loadError, setLoadError ] = useState( '' );
 	const [ message, setMessage ] = useState( null );
 	const [ reloads, setReloads ] = useState( 0 );
-	// Action being done to every matching file.
-	const [ all, setAll ] = useState( '' );
+	// What's being done in our own dialog: an action, for every matching file unless there are IDs.
+	const [ all, setAll ] = useState( null );
 
 	const query = JSON.stringify( {
 		search: view.search || '',
@@ -168,7 +169,6 @@ export default function BinList( { onCount } ) {
 
 	const afterChange = useCallback( ( action, result ) => {
 		setMessage( messageAfter( action, result ) );
-		setSelection( [] );
 		setReloads( ( count ) => count + 1 );
 	}, [] );
 
@@ -219,6 +219,22 @@ export default function BinList( { onCount } ) {
 		[ afterChange ]
 	);
 
+	const selected = useSelection( {
+		query: [ query, reloads ].join(),
+		items: result.items,
+		total: result.total,
+		actions,
+		canExtend: ! isLoading,
+	} );
+	const listActions = selected.isAll
+		? forAllMatching(
+				actions,
+				( { id } ) => setAll( { action: id } ),
+				( { id, label }, item ) =>
+					setAll( { action: id, ids: [ item.id ], title: label } )
+		  )
+		: actions;
+
 	return (
 		<>
 			{ loadError && (
@@ -226,28 +242,37 @@ export default function BinList( { onCount } ) {
 					{ loadError }
 				</Notice>
 			) }
-			<p className="media-manager-unused__summary">
-				{ __(
-					'These files are off the site and out of the Media Library. They stay here until you restore them or delete them permanently.',
-					'media-manager'
-				) }
-				{ result.size &&
-					' ' +
-						sprintf(
-							/* translators: %s: size, e.g. 1.2 GB. */
-							__( 'They still take up %s on the server.', 'media-manager' ),
-							result.size
-						) }
-			</p>
-			<div className="media-manager-unused__list">
+			{ selected.isPage ? (
+				<SelectionBar selected={ selected } total={ result.total } />
+			) : (
+				<p className="media-manager-unused__summary">
+					{ __(
+						'These files are off the site and out of the Media Library. They stay here until you restore them or delete them permanently.',
+						'media-manager'
+					) }
+					{ result.size &&
+						' ' +
+							sprintf(
+								/* translators: %s: size, e.g. 1.2 GB. */
+								__( 'They still take up %s on the server.', 'media-manager' ),
+								result.size
+							) }
+				</p>
+			) }
+			<div
+				className={
+					'media-manager-unused__list' +
+					( selected.isAll ? ' has-all-selected' : '' )
+				}
+			>
 				<DataViews
 					data={ result.items }
 					fields={ FIELDS }
 					view={ view }
 					onChangeView={ setView }
-					actions={ actions }
-					selection={ selection }
-					onChangeSelection={ setSelection }
+					actions={ listActions }
+					selection={ selected.selection }
+					onChangeSelection={ selected.change }
 					getItemId={ ( item ) => String( item.id ) }
 					isLoading={ isLoading }
 					paginationInfo={ {
@@ -256,41 +281,6 @@ export default function BinList( { onCount } ) {
 					} }
 					defaultLayouts={ DEFAULT_LAYOUTS }
 					searchLabel={ __( 'Search the bin', 'media-manager' ) }
-					header={
-						! isLoading &&
-						result.total > 1 && (
-							<>
-								<Button
-									variant="tertiary"
-									size="compact"
-									aria-haspopup="dialog"
-									onClick={ () => setAll( 'restore' ) }
-								>
-									{ sprintf(
-										/* translators: %s: number of files. */
-										__( 'Restore all %s', 'media-manager' ),
-										result.total.toLocaleString()
-									) }
-								</Button>
-								<Button
-									variant="tertiary"
-									size="compact"
-									isDestructive
-									aria-haspopup="dialog"
-									onClick={ () => setAll( 'delete' ) }
-								>
-									{ sprintf(
-										/* translators: %s: number of files. */
-										__(
-											'Delete all %s permanently',
-											'media-manager'
-										),
-										result.total.toLocaleString()
-									) }
-								</Button>
-							</>
-						)
-					}
 					empty={
 						<p>
 							{ view.search
@@ -302,18 +292,25 @@ export default function BinList( { onCount } ) {
 			</div>
 			{ all && (
 				<ChangeAll
-					title={ ALL[ all ].title }
-					confirmLabel={ ALL[ all ].confirmLabel }
-					isDestructive={ ALL[ all ].isDestructive }
-					load={ () => fetchMatchingBin( view.search || '' ) }
-					scope={ view.search && `“${ view.search }”` }
-					change={ CHANGES[ all ].request }
-					onDone={ ( done ) =>
-						afterChange( all, withoutProblems( done ) )
+					title={ all.title ?? ALL[ all.action ].title }
+					confirmLabel={ ALL[ all.action ].confirmLabel }
+					isDestructive={ ALL[ all.action ].isDestructive }
+					ids={ all.ids }
+					load={
+						all.ids
+							? undefined
+							: () => fetchMatchingBin( view.search || '' )
 					}
-					onClose={ () => setAll( '' ) }
+					scope={
+						! all.ids && view.search && `“${ view.search }”`
+					}
+					change={ CHANGES[ all.action ].request }
+					onDone={ ( done ) =>
+						afterChange( all.action, withoutProblems( done ) )
+					}
+					onClose={ () => setAll( null ) }
 				>
-					<p>{ ALL[ all ].warning }</p>
+					<p>{ ALL[ all.action ].warning }</p>
 				</ChangeAll>
 			) }
 			<Messages message={ message } onRemove={ () => setMessage( null ) } />

@@ -11,10 +11,12 @@ import { flattenFolderOptions } from '../../admin/utils/flattenFolderOptions';
 import { fetchFiles, fetchMatching, filtersFromView } from '../api';
 import { CHANGES, messageAfter, withoutProblems } from '../changes';
 import { runChange } from '../runChange';
+import useSelection, { forAllMatching } from '../useSelection';
 import ChangeAll from './ChangeAll';
 import ConfirmChange from './ConfirmChange';
 import Mentions from './Mentions';
 import Messages from './Messages';
+import SelectionBar from './SelectionBar';
 
 const NO_FOLDER = -1;
 
@@ -181,64 +183,6 @@ function getFields( folders ) {
 }
 
 /**
- * Buttons for changing every file that matches the filters.
- *
- * Only for a status they make sense for, so it's clear what will change.
- *
- * @param {Object}   props          Props.
- * @param {string}   props.status   Status being shown.
- * @param {number}   props.total    Files matching the filters.
- * @param {Function} props.onChoose Called with bin, keep or stop-keeping.
- * @return {?JSX.Element} Buttons.
- */
-function AllButtons( { status, total, onChoose } ) {
-	// One file has its own buttons.
-	if ( total < 2 ) {
-		return null;
-	}
-
-	const buttons = [];
-	if ( status === 'unused' ) {
-		buttons.push( [
-			'bin',
-			sprintf(
-				/* translators: %s: number of files. */
-				__( 'Move all %s to bin', 'media-manager' ),
-				total.toLocaleString()
-			),
-		] );
-	}
-	if ( [ 'unused', 'possible', 'unchecked' ].includes( status ) ) {
-		buttons.push( [
-			'keep',
-			sprintf(
-				/* translators: %s: number of files. */
-				__( 'Keep all %s', 'media-manager' ),
-				total.toLocaleString()
-			),
-		] );
-	}
-	if ( status === 'protected' ) {
-		buttons.push( [
-			'stop-keeping',
-			__( 'Stop keeping all', 'media-manager' ),
-		] );
-	}
-
-	return buttons.map( ( [ action, label ] ) => (
-		<Button
-			key={ action }
-			variant="tertiary"
-			size="compact"
-			aria-haspopup="dialog"
-			onClick={ () => onChoose( action ) }
-		>
-			{ label }
-		</Button>
-	) );
-}
-
-/**
  * What happens to files moved to the bin.
  *
  * @param {Object} props      Props.
@@ -341,14 +285,13 @@ export default function FileList( {
 	exportUrl,
 } ) {
 	const [ view, setView ] = useState( DEFAULT_VIEW );
-	const [ selection, setSelection ] = useState( [] );
 	const [ result, setResult ] = useState( { items: [], total: 0 } );
 	const [ isLoading, setIsLoading ] = useState( true );
 	const [ loadError, setLoadError ] = useState( '' );
 	const [ message, setMessage ] = useState( null );
 	const [ folders, setFolders ] = useState( [] );
 	const [ reloads, setReloads ] = useState( 0 );
-	// What's being done to every matching file: an action, or the IDs of one being undone.
+	// What's being done in our own dialog: an action, for every matching file unless there are IDs.
 	const [ all, setAll ] = useState( null );
 
 	const filters = filtersFromView( kind, view );
@@ -411,26 +354,21 @@ export default function FileList( {
 		};
 	}, [ query, scanned, reloads, onCounts ] );
 
-	const refresh = useCallback( () => {
-		setSelection( [] );
-		setReloads( ( count ) => count + 1 );
-	}, [] );
-
 	const afterChange = useCallback(
 		( action, result ) => {
 			setMessage( messageAfter( action, result ) );
 			if ( result.count !== undefined ) {
 				onBinned( result.count );
 			}
-			refresh();
+			setReloads( ( count ) => count + 1 );
 		},
-		[ onBinned, refresh ]
+		[ onBinned ]
 	);
 
 	const run = useCallback(
 		async ( action, ids ) => {
 			if ( ids.length > MANY ) {
-				setAll( { action, ids } );
+				setAll( { action, ids, isUndo: true } );
 				return;
 			}
 			afterChange(
@@ -508,6 +446,24 @@ export default function FileList( {
 		[ run, kind, afterChange ]
 	);
 
+	const selected = useSelection( {
+		query: [ query, scanned, reloads ].join(),
+		items: result.items,
+		total: result.total,
+		actions,
+		// Otherwise it isn't clear which of the matching files would change.
+		canExtend:
+			! isLoading && ! [ '', 'used' ].includes( filters.status ),
+	} );
+	const listActions = selected.isAll
+		? forAllMatching(
+				actions,
+				( { id } ) => setAll( { action: id } ),
+				( { id, label }, item ) =>
+					setAll( { action: id, ids: [ item.id ], title: label } )
+		  )
+		: actions;
+
 	const isFiltered = !! filters.search || !! filters.folder;
 	const scope = [
 		KINDS[ kind ],
@@ -533,16 +489,31 @@ export default function FileList( {
 					{ loadError }
 				</Notice>
 			) }
-			{ counts && <Summary counts={ counts } /> }
-			<div className="media-manager-unused__list">
+			{ selected.isPage ? (
+				<SelectionBar
+					selected={ selected }
+					// Some protected files are in protected folders, so they can't be changed here.
+					total={
+						filters.status === 'protected' ? null : result.total
+					}
+				/>
+			) : (
+				counts && <Summary counts={ counts } />
+			) }
+			<div
+				className={
+					'media-manager-unused__list' +
+					( selected.isAll ? ' has-all-selected' : '' )
+				}
+			>
 				<DataViews
 					data={ result.items }
 					fields={ fields }
 					view={ view }
 					onChangeView={ setView }
-					actions={ actions }
-					selection={ selection }
-					onChangeSelection={ setSelection }
+					actions={ listActions }
+					selection={ selected.selection }
+					onChangeSelection={ selected.change }
 					getItemId={ ( item ) => String( item.id ) }
 					isLoading={ isLoading }
 					paginationInfo={ {
@@ -566,38 +537,28 @@ export default function FileList( {
 						</p>
 					}
 					header={
-						<>
-							{ ! isLoading && (
-								<AllButtons
-									status={ filters.status }
-									total={ result.total }
-									onChoose={ ( action ) =>
-										setAll( { action } )
-									}
-								/>
-							) }
-							<Button
-								variant="tertiary"
-								size="compact"
-								href={ addQueryArgs( exportUrl, filters ) }
-							>
-								{ __( 'Export CSV', 'media-manager' ) }
-							</Button>
-						</>
+						<Button
+							variant="tertiary"
+							size="compact"
+							href={ addQueryArgs( exportUrl, filters ) }
+						>
+							{ __( 'Export CSV', 'media-manager' ) }
+						</Button>
 					}
 				/>
 			</div>
 			{ all && (
 				<ChangeAll
 					{ ...ALL[ all.action ] }
+					{ ...( all.title && { title: all.title } ) }
 					ids={ all.ids }
-					autoStart={ !! all.ids }
+					autoStart={ !! all.isUndo }
 					load={
 						all.ids
 							? undefined
 							: () => fetchMatching( filters, all.action )
 					}
-					scope={ scope }
+					scope={ all.ids ? '' : scope }
 					change={ CHANGES[ all.action ].request }
 					onDone={ ( result ) =>
 						afterChange( all.action, withoutProblems( result ) )

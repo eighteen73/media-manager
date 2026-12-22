@@ -64,6 +64,24 @@
 	margin: 0 0 12px;
 }
 
+.media-manager-unused__selection {
+	background: #fff;
+	border-inline-start: 4px solid var(--wp-admin-theme-color, #2271b1);
+	box-shadow: 0 0 0 1px #c3c4c7;
+	/* Stays in view while scrolling through the selected rows. */
+	inset-block-start: calc(var(--wp-admin--admin-bar--height, 32px) + 1px);
+	/* Takes up the same space as the summary it replaces, so the list doesn't jump. */
+	margin-block: -8px 4px;
+	padding: 8px 12px;
+	position: sticky;
+	z-index: 2;
+
+	.components-button {
+		line-height: inherit;
+		margin-inline-start: 8px;
+	}
+}
+
 .media-manager-unused__list {
 	background: #fff;
 	border: 1px solid #c3c4c7;
@@ -72,11 +90,9 @@
 		object-fit: contain;
 	}
 
-	// Room for the buttons on small screens.
-	.dataviews__view-actions,
-	.dataviews__view-actions > * {
-		flex-wrap: wrap;
-		max-inline-size: 100%;
+	/* It only counts the page, and the bar above the list has the real number. */
+	&.has-all-selected .dataviews-bulk-actions-footer__item-count {
+		display: none;
 	}
 }
 
