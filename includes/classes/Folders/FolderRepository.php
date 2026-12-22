@@ -7,6 +7,7 @@
 
 namespace Eighteen73\MediaManager\Folders;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use WP_Error;
 use WP_Term;
 
@@ -112,7 +113,8 @@ class FolderRepository {
 
 		foreach ( $ids as $object_id ) {
 			$object_id = (int) $object_id;
-			if ( $object_id > 0 && 'attachment' === get_post_type( $object_id ) ) {
+			// Binned files keep their folder, but aren't in it until they're restored.
+			if ( $object_id > 0 && 'attachment' === get_post_type( $object_id ) && ! Bin::has( $object_id ) ) {
 				$attachment_ids[] = $object_id;
 			}
 		}

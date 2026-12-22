@@ -11,8 +11,10 @@ use Eighteen73\MediaManager\Folders\FolderService;
 use Eighteen73\MediaManager\Folders\FolderTree;
 use Eighteen73\MediaManager\Folders\FolderZipService;
 use Eighteen73\MediaManager\Permissions\AccessPolicy;
+use Eighteen73\MediaManager\Permissions\Capabilities;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
 use Eighteen73\MediaManager\PrivateMedia\StorageConfig;
+use Eighteen73\MediaManager\Usage\Protection;
 use WP_Error;
 use WP_REST_Controller;
 use WP_REST_Request;
@@ -282,6 +284,11 @@ class FoldersController extends WP_REST_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function create_item( $request ) {
+		$forbidden = $this->check_never_unused( $request );
+		if ( $forbidden ) {
+			return $forbidden;
+		}
+
 		$policy = $this->policy_from_request( $request );
 
 		if ( is_wp_error( $policy ) ) {
@@ -298,6 +305,8 @@ class FoldersController extends WP_REST_Controller {
 			return $result;
 		}
 
+		$this->save_never_unused( $result, $request );
+
 		$response = rest_ensure_response( $this->prepare_folder( $result ) );
 		$response->set_status( 201 );
 
@@ -311,6 +320,11 @@ class FoldersController extends WP_REST_Controller {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function update_item( $request ) {
+		$forbidden = $this->check_never_unused( $request );
+		if ( $forbidden ) {
+			return $forbidden;
+		}
+
 		$policy = null;
 		if ( $this->request_has_policy( $request ) ) {
 			$policy = $this->policy_from_request( $request );
@@ -329,6 +343,8 @@ class FoldersController extends WP_REST_Controller {
 		if ( is_wp_error( $result ) ) {
 			return $result;
 		}
+
+		$this->save_never_unused( $result, $request );
 
 		return rest_ensure_response( $this->prepare_folder( $result ) );
 	}
@@ -490,10 +506,47 @@ class FoldersController extends WP_REST_Controller {
 				'is_private'        => [
 					'type' => 'boolean',
 				],
+				'never_unused'      => [
+					'type' => 'boolean',
+				],
 			],
 		];
 
 		return $this->schema;
+	}
+
+	/**
+	 * Refuse a change to "never list as unused" from someone who can't manage unused media.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_Error|null
+	 */
+	private function check_never_unused( WP_REST_Request $request ): ?WP_Error {
+		if ( null === $request->get_param( 'never_unused' ) || current_user_can( Capabilities::CLEANUP ) ) {
+			return null;
+		}
+
+		return new WP_Error(
+			'media_manager_forbidden',
+			__( 'Sorry, you are not allowed to change which folders are listed as unused.', 'media-manager' ),
+			[ 'status' => rest_authorization_required_code() ]
+		);
+	}
+
+	/**
+	 * Save "never list as unused", if it was sent.
+	 *
+	 * @param WP_Term         $term    Folder.
+	 * @param WP_REST_Request $request Request.
+	 * @return void
+	 */
+	private function save_never_unused( WP_Term $term, WP_REST_Request $request ): void {
+		$never = $request->get_param( 'never_unused' );
+		if ( $never ) {
+			update_term_meta( (int) $term->term_id, Protection::META_FOLDER, 1 );
+		} elseif ( null !== $never ) {
+			delete_term_meta( (int) $term->term_id, Protection::META_FOLDER );
+		}
 	}
 
 	/**
@@ -577,6 +630,7 @@ class FoldersController extends WP_REST_Controller {
 				'allowed_users'     => $policy['allowed_users'],
 				'allowed_usernames' => $this->policy->user_ids_to_logins( $policy['allowed_users'] ),
 				'is_private'        => $policy['is_private'],
+				'never_unused'      => (bool) get_term_meta( (int) $term->term_id, Protection::META_FOLDER, true ),
 			],
 			$flags
 		);

@@ -29,6 +29,13 @@ class Scanner {
 	private const ABANDONED = 10 * MINUTE_IN_SECONDS;
 
 	/**
+	 * Seconds to wait for another request's step to finish before starting a scan.
+	 *
+	 * @var int
+	 */
+	private const WAIT = 15;
+
+	/**
 	 * Storage.
 	 *
 	 * @var UsageStore
@@ -71,30 +78,43 @@ class Scanner {
 	/**
 	 * Start a scan.
 	 *
+	 * @param bool $restart Replace a scan that is already running.
 	 * @return array|WP_Error Scan state.
 	 */
-	public function start() {
+	public function start( bool $restart = false ) {
 		$unavailable = self::unavailable();
 		if ( $unavailable ) {
 			return $unavailable;
 		}
 
-		$previous = $this->store->scan();
-		if ( 'running' === ( $previous['status'] ?? '' ) && time() - (int) ( $previous['updated'] ?? 0 ) < self::ABANDONED ) {
-			return new WP_Error(
-				'media_manager_scan_running',
-				__( 'A scan is already running. If it was stopped, you can start another 10 minutes after its last progress.', 'media-manager' ),
-				[ 'status' => 409 ]
-			);
-		}
-
 		try {
-			UsageStore::install();
-			$this->store->discard_unfinished();
-			$max_id = (int) ( Database::column( "SELECT MAX(ID) FROM {posts} WHERE post_type = 'attachment'" )[0] ?? 0 );
+			if ( ! $this->store->lock( self::WAIT ) ) {
+				return $this->already_running();
+			}
+
+			return $this->create( $restart );
 		} catch ( Throwable $error ) {
 			return $this->error( $error );
+		} finally {
+			$this->store->unlock();
 		}
+	}
+
+	/**
+	 * Create a scan. Only call while holding the lock.
+	 *
+	 * @param bool $restart Replace a scan that is already running.
+	 * @return array|WP_Error Scan state.
+	 */
+	private function create( bool $restart ) {
+		$previous = $this->store->scan();
+		if ( ! $restart && 'running' === ( $previous['status'] ?? '' ) && time() - (int) ( $previous['updated'] ?? 0 ) < self::ABANDONED ) {
+			return $this->already_running();
+		}
+
+		UsageStore::install();
+		$this->store->discard_unfinished();
+		$max_id = (int) ( Database::column( "SELECT MAX(ID) FROM {posts} WHERE post_type = 'attachment'" )[0] ?? 0 );
 
 		$scan = [
 			'id'      => (int) ( $previous['id'] ?? 0 ) + 1,
@@ -114,13 +134,58 @@ class Scanner {
 	}
 
 	/**
+	 * Error for a scan that can't start because of another.
+	 *
+	 * @return WP_Error
+	 */
+	private function already_running(): WP_Error {
+		return new WP_Error(
+			'media_manager_scan_running',
+			__( 'A scan is already running. If it was stopped, you can start another 10 minutes after its last progress.', 'media-manager' ),
+			[ 'status' => 409 ]
+		);
+	}
+
+	/**
 	 * Continue the running scan.
+	 *
+	 * If another request is working on it, waits briefly and returns its progress.
 	 *
 	 * @param float $seconds Stop after about this long. 0 reads one batch.
 	 * @return array|WP_Error Scan state. The status is 'running', or 'complete' when finished.
 	 */
 	public function step( float $seconds = 0 ) {
-		$scan = $this->store->scan();
+		try {
+			$locked = $this->store->lock();
+		} catch ( Throwable $error ) {
+			return $this->error( $error );
+		}
+
+		if ( ! $locked ) {
+			usleep( 500000 );
+
+			return $this->store->scan();
+		}
+
+		try {
+			return $this->read( $this->store->scan(), $seconds );
+		} finally {
+			$this->store->unlock();
+		}
+	}
+
+	/**
+	 * Read batches. Only call while holding the lock.
+	 *
+	 * @param array $scan    Scan state.
+	 * @param float $seconds Stop after about this long.
+	 * @return array|WP_Error Scan state.
+	 */
+	private function read( array $scan, float $seconds ) {
+		// Another request may just have finished it.
+		if ( 'complete' === ( $scan['status'] ?? '' ) ) {
+			return $scan;
+		}
 		if ( 'running' !== ( $scan['status'] ?? '' ) ) {
 			return new WP_Error( 'media_manager_no_scan', __( 'No scan is running.', 'media-manager' ), [ 'status' => 409 ] );
 		}
@@ -210,7 +275,7 @@ class Scanner {
 				$found->add(
 					[ $id => ReferenceCollection::USED ],
 					(string) ( $use['type'] ?? 'other' ),
-					$post_id > 0 ? 'post' : 'option',
+					$post_id > 0 ? 'post' : 'other',
 					$post_id,
 					(string) ( $use['label'] ?? '' )
 				);

@@ -7,6 +7,7 @@
 
 namespace Eighteen73\MediaManager\Usage;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use Generator;
 
 defined( 'ABSPATH' ) || exit;
@@ -73,9 +74,9 @@ class MediaReport {
 	private array $strengths;
 
 	/**
-	 * Protected attachments, as ID => true.
+	 * Why attachments are protected, keyed by ID.
 	 *
-	 * @var array<int, bool>
+	 * @var array<int, string>
 	 */
 	private array $protected;
 
@@ -91,12 +92,65 @@ class MediaReport {
 	 *
 	 * @param array{id: int, finished: int, max_id: int} $results Results from UsageStore::results().
 	 * @param UsageStore|null                            $store   Optional store.
+	 * @param array<int, string[]>|null                  $strengths Strengths keyed by attachment ID, if they aren't in the store.
 	 */
-	public function __construct( array $results, ?UsageStore $store = null ) {
+	public function __construct( array $results, ?UsageStore $store = null, ?array $strengths = null ) {
 		$this->results   = $results;
-		$this->strengths = ( $store ?? new UsageStore() )->strengths( $results['id'] );
+		$this->strengths = $strengths ?? ( $store ?? new UsageStore() )->strengths( $results['id'] );
 		$this->protected = ( new Protection() )->ids();
 		$this->linked    = LinkedMedia::build();
+	}
+
+	/**
+	 * Report on some attachments as things are now, without using a scan.
+	 *
+	 * Reads everything a scan does, so ask for them together.
+	 *
+	 * @param int[] $ids Attachment IDs. Only ask for the status of these.
+	 * @return self
+	 * @throws \Throwable When something can't be read.
+	 */
+	public static function live( array $ids ): self {
+		$linked = LinkedMedia::build();
+		$check  = $ids;
+		foreach ( $ids as $id ) {
+			// These can decide the status of the ones asked for.
+			foreach ( array_merge( $linked->copies( $id ), $linked->translations( $id ) ) as $other ) {
+				$check = array_merge( $check, [ $other ], $linked->copies( $other ) );
+			}
+		}
+		$check = array_values( array_unique( $check ) );
+
+		$usage     = new AttachmentUsage();
+		$strengths = [];
+		foreach ( $usage->references( $check, UsageSources::all(), true ) as $reference ) {
+			$strengths[ $reference['attachment_id'] ][] = $reference['strength'];
+		}
+		foreach ( $check as $id ) {
+			if ( $usage->filter( [], $id ) ) {
+				$strengths[ $id ][] = ReferenceCollection::USED;
+			}
+		}
+
+		return new self(
+			[
+				'id'       => 0,
+				'finished' => time(),
+				'max_id'   => PHP_INT_MAX,
+			],
+			null,
+			$strengths
+		);
+	}
+
+	/**
+	 * Other attachments that share a file.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return int[]
+	 */
+	public function copies( int $id ): array {
+		return $this->linked->copies( $id );
 	}
 
 	/**
@@ -121,6 +175,44 @@ class MediaReport {
 	}
 
 	/**
+	 * Why a file is protected.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return string A Protection reason, or '' if it isn't.
+	 */
+	public function protected_by( int $id ): string {
+		$reasons = array_intersect_key( $this->protected, array_flip( array_merge( [ $id ], $this->linked->copies( $id ) ) ) );
+
+		return in_array( Protection::KEEP, $reasons, true ) ? Protection::KEEP : (string) reset( $reasons );
+	}
+
+	/**
+	 * Attachments whose uses decide this file's status: itself, those sharing its file, and a translation in use.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return int[]
+	 */
+	public function judged_with( int $id ): array {
+		return array_merge( [ $id ], $this->linked->copies( $id ), array_filter( [ $this->used_translation( $id ) ] ) );
+	}
+
+	/**
+	 * Whether the scan recorded where a file is mentioned.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return bool
+	 */
+	private function has_mentions( int $id ): bool {
+		foreach ( $this->judged_with( $id ) as $other ) {
+			if ( isset( $this->strengths[ $other ] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * A translation of this file that is in use.
 	 *
 	 * Translation plugins can swap one for the other when a page is shown, which
@@ -129,7 +221,7 @@ class MediaReport {
 	 * @param int $id Attachment ID.
 	 * @return int Attachment ID, or 0.
 	 */
-	private function used_translation( int $id ): int {
+	public function used_translation( int $id ): int {
 		$copies = $this->linked->copies( $id );
 
 		foreach ( array_diff( $this->linked->translations( $id ), $copies ) as $translation ) {
@@ -182,10 +274,16 @@ class MediaReport {
 	/**
 	 * Every file with its status, oldest first.
 	 *
-	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool, copies: int[], used_translation: int}>
+	 * @param int[]|null $only Only these attachments. Null for all.
+	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool, copies: int[], used_translation: int, protected_by: string, has_mentions: bool}>
 	 */
-	public function files(): Generator {
-		$last = 0;
+	public function files( ?array $only = null ): Generator {
+		if ( [] === $only ) {
+			return;
+		}
+
+		$last  = 0;
+		$where = $only ? 'AND p.ID IN (' . implode( ',', array_map( 'intval', $only ) ) . ')' : '';
 
 		do {
 			$rows = Database::rows(
@@ -193,9 +291,9 @@ class MediaReport {
 				FROM {posts} p
 				LEFT JOIN {postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
 				LEFT JOIN {postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
-				WHERE p.post_type = 'attachment' AND p.post_status <> 'trash' AND p.ID > %d
+				WHERE p.post_type = 'attachment' AND p.post_status NOT IN ( 'trash', %s ) AND p.ID > %d {$where}
 				GROUP BY p.ID ORDER BY p.ID LIMIT %d",
-				[ $last, self::BATCH ]
+				[ Bin::STATUS, $last, self::BATCH ]
 			);
 			$more = count( $rows ) >= self::BATCH;
 
@@ -216,9 +314,46 @@ class MediaReport {
 					// Other attachments with the same file, e.g. one per language.
 					'copies'           => $this->linked->copies( $last ),
 					'used_translation' => $this->used_translation( $last ),
+					'protected_by'     => $this->protected_by( $last ),
+					'has_mentions'     => $this->has_mentions( $last ),
 				];
 			}
 		} while ( $more );
+	}
+
+	/**
+	 * Whether a file is the first of the attachments that share it, so its size is counted once.
+	 *
+	 * @param array $file File from files().
+	 * @return bool
+	 */
+	public static function is_first_copy( array $file ): bool {
+		return ! $file['copies'] || $file['id'] < min( $file['copies'] );
+	}
+
+	/**
+	 * Things worth knowing about a file.
+	 *
+	 * @param array $file File from files().
+	 * @return string[]
+	 */
+	public static function notes( array $file ): array {
+		$notes = [];
+		if ( $file['copies'] ) {
+			/* translators: %s: media IDs, e.g. #12, #13. */
+			$notes[] = sprintf( __( 'Same file as %s', 'media-manager' ), '#' . implode( ', #', $file['copies'] ) );
+		}
+		if ( self::USED !== $file['status'] ) {
+			if ( $file['used_translation'] ) {
+				/* translators: %d: media ID. */
+				$notes[] = sprintf( __( 'Translation of #%d, which is in use', 'media-manager' ), $file['used_translation'] );
+			}
+			if ( $file['in_revisions'] ) {
+				$notes[] = __( 'In old revisions', 'media-manager' );
+			}
+		}
+
+		return $notes;
 	}
 
 	/**

@@ -13,7 +13,7 @@ const MAX_LINES = 5;
  * @param {Object} use Use from the usage endpoint.
  * @return {string} Line text.
  */
-function describeUse( use ) {
+export function describeUse( use ) {
 	if ( use.type === 'setting' || ! use.post_id ) {
 		return decodeEntities( use.label || use.title || '' );
 	}

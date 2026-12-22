@@ -110,6 +110,8 @@ class UsageStore {
 	 * @return array Empty if there hasn't been one.
 	 */
 	public function scan(): array {
+		// Another request or WP-CLI may have changed it since this one last looked.
+		wp_cache_delete( self::SCAN_OPTION, 'options' );
 		$scan = get_option( self::SCAN_OPTION );
 
 		return is_array( $scan ) ? $scan : [];
@@ -123,6 +125,25 @@ class UsageStore {
 	 */
 	public function save_scan( array $scan ): void {
 		update_option( self::SCAN_OPTION, $scan, false );
+	}
+
+	/**
+	 * Take the lock that lets one request work on a scan at a time.
+	 *
+	 * @param int $wait Seconds to wait for it.
+	 * @return bool Whether it was free.
+	 */
+	public function lock( int $wait = 0 ): bool {
+		return Database::lock( 'scan', $wait );
+	}
+
+	/**
+	 * Free the lock.
+	 *
+	 * @return void
+	 */
+	public function unlock(): void {
+		Database::unlock( 'scan' );
 	}
 
 	/**
@@ -186,6 +207,38 @@ class UsageStore {
 				$values
 			);
 		}
+	}
+
+	/**
+	 * References to some attachments, from a scan.
+	 *
+	 * @param int   $scan_id        Scan ID.
+	 * @param int[] $attachment_ids Attachment IDs.
+	 * @param int   $limit          Most references to return.
+	 * @return array[] As returned by ReferenceCollection::take().
+	 */
+	public function references( int $scan_id, array $attachment_ids, int $limit = 200 ): array {
+		if ( ! $attachment_ids ) {
+			return [];
+		}
+
+		$rows = Database::rows(
+			'SELECT attachment_id, strength, type, object_type, object_id, context FROM {media_manager_usage}
+			WHERE scan_id = %d AND attachment_id IN (' . implode( ',', array_fill( 0, count( $attachment_ids ), '%d' ) ) . ')
+			ORDER BY id LIMIT %d',
+			array_merge( [ $scan_id ], $attachment_ids, [ $limit ] )
+		);
+
+		return array_map(
+			static function ( $row ): array {
+				$reference                  = (array) $row;
+				$reference['attachment_id'] = (int) $reference['attachment_id'];
+				$reference['object_id']     = (int) $reference['object_id'];
+
+				return $reference;
+			},
+			$rows
+		);
 	}
 
 	/**

@@ -7,9 +7,11 @@
 
 namespace Eighteen73\MediaManager\Folders;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use Eighteen73\MediaManager\ContentFolders\ContentFolderRepository;
 use Eighteen73\MediaManager\Permissions\EffectiveAcl;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
+use Eighteen73\MediaManager\Usage\Protection;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -131,6 +133,7 @@ class FolderTree {
 					'allowed_users'     => $policy['allowed_users'],
 					'allowed_usernames' => $this->policy->user_ids_to_logins( $policy['allowed_users'] ),
 					'is_private'        => $policy['is_private'],
+					'never_unused'      => (bool) get_term_meta( $id, Protection::META_FOLDER, true ),
 				],
 				$this->content->flags( $id )
 			);
@@ -211,8 +214,10 @@ class FolderTree {
 				INNER JOIN {$wpdb->term_taxonomy} tt ON tr.term_taxonomy_id = tt.term_taxonomy_id
 				INNER JOIN {$wpdb->posts} p ON p.ID = tr.object_id
 				WHERE tt.taxonomy = %s
-				AND p.post_type = 'attachment'",
-				$taxonomy
+				AND p.post_type = 'attachment'
+				AND p.post_status <> %s",
+				$taxonomy,
+				Bin::STATUS
 			)
 		);
 

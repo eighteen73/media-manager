@@ -119,31 +119,10 @@ class UsageController extends WP_REST_Controller {
 		foreach ( $this->usage->find_many( $ids ) as $id => $uses ) {
 			$items[ (string) $id ] = [
 				'title' => (string) get_the_title( $id ),
-				'uses'  => array_map( [ $this, 'prepare_use' ], $uses ),
+				'uses'  => array_map( [ AttachmentUsage::class, 'hide_unreadable' ], $uses ),
 			];
 		}
 
 		return new WP_REST_Response( [ 'items' => (object) $items ], 200 );
-	}
-
-	/**
-	 * Hide post details the current user can't read.
-	 *
-	 * @param array $usage One use.
-	 * @return array
-	 */
-	private function prepare_use( array $usage ): array {
-		$post_id = (int) ( $usage['post_id'] ?? 0 );
-		$hidden  = $post_id > 0 && ! current_user_can( 'read_post', $post_id );
-
-		return [
-			'type'      => (string) ( $usage['type'] ?? '' ),
-			'label'     => (string) ( $usage['label'] ?? '' ),
-			'post_id'   => $hidden ? 0 : $post_id,
-			'title'     => $hidden ? '' : (string) ( $usage['title'] ?? '' ),
-			'post_type' => $hidden ? '' : (string) ( $usage['post_type'] ?? '' ),
-			'trashed'   => ! $hidden && ! empty( $usage['trashed'] ),
-			'hidden'    => $hidden,
-		];
 	}
 }

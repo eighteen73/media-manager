@@ -53,11 +53,16 @@
 		"postcss-preset-env": "latest"
 	},
 	"dependencies": {
+		"@wordpress/a11y": "^5.4.1",
 		"@wordpress/api-fetch": "^7.52.0",
 		"@wordpress/components": "^38.0.0",
 		"@wordpress/data": "^10.52.0",
+		"@wordpress/dataviews": "^22.3.1",
+		"@wordpress/date": "^6.4.1",
 		"@wordpress/element": "^8.4.0",
 		"@wordpress/html-entities": "^4.57.0",
-		"@wordpress/i18n": "^6.25.0"
+		"@wordpress/i18n": "^6.25.0",
+		"@wordpress/icons": "^21.2.1",
+		"@wordpress/url": "^5.4.1"
 	}
 }
