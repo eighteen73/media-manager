@@ -7,6 +7,7 @@
 
 namespace Eighteen73\MediaManager\Folders;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use Eighteen73\MediaManager\ContentFolders\ContentFolderRepository;
 use Eighteen73\MediaManager\Permissions\EffectiveAcl;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
@@ -213,8 +214,10 @@ class FolderTree {
 				INNER JOIN {$wpdb->term_taxonomy} tt ON tr.term_taxonomy_id = tt.term_taxonomy_id
 				INNER JOIN {$wpdb->posts} p ON p.ID = tr.object_id
 				WHERE tt.taxonomy = %s
-				AND p.post_type = 'attachment'",
-				$taxonomy
+				AND p.post_type = 'attachment'
+				AND p.post_status <> %s",
+				$taxonomy,
+				Bin::STATUS
 			)
 		);
 

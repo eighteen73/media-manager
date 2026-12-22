@@ -22,6 +22,11 @@
 		margin-block-start: 4px;
 	}
 
+}
+
+.media-manager-unused__scan,
+.media-manager-unused__progress {
+
 	label {
 		display: block;
 	}
@@ -32,6 +37,10 @@
 		inline-size: min(100%, 480px);
 		margin-block: 8px;
 	}
+}
+
+.media-manager-unused__progress progress {
+	inline-size: 100%;
 }
 
 .media-manager-unused__scan-row {
@@ -62,6 +71,13 @@
 	img.is-icon {
 		object-fit: contain;
 	}
+
+	// Room for the buttons on small screens.
+	.dataviews__view-actions,
+	.dataviews__view-actions > * {
+		flex-wrap: wrap;
+		max-inline-size: 100%;
+	}
 }
 
 .media-manager-unused__mentions li {
@@ -84,4 +100,16 @@
 		margin-inline: auto;
 		pointer-events: auto;
 	}
+}
+
+.media-manager-unused__refused {
+	max-block-size: 40vh;
+	overflow-y: auto;
+}
+
+.media-manager-unused__buttons {
+	display: flex;
+	gap: 8px;
+	justify-content: flex-end;
+	margin-block-start: 16px;
 }

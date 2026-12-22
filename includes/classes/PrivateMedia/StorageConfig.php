@@ -100,6 +100,26 @@ class StorageConfig {
 	}
 
 	/**
+	 * Whether the folder belongs to one release of the site, so its files disappear after a few deployments.
+	 *
+	 * Deployer and similar tools put each release in its own folder, `releases/12`, and
+	 * delete old ones. A folder shared between releases is a link to somewhere else.
+	 *
+	 * @return bool
+	 */
+	public function is_lost_on_deploy(): bool {
+		$path = $this->path();
+		$this->ensure_directory();
+		$real = realpath( $path );
+
+		if ( ! preg_match( '#^(.*)/releases/[^/]+(?:/|$)#', wp_normalize_path( false === $real ? $path : $real ), $matches ) ) {
+			return false;
+		}
+
+		return is_link( $matches[1] . '/current' ) || is_dir( $matches[1] . '/shared' );
+	}
+
+	/**
 	 * Run health checks against the configured path.
 	 *
 	 * @return array{ok: bool, path: string, message: string, checks: array<string, bool>}

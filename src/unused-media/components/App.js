@@ -3,6 +3,7 @@ import { useState } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 
 import useScan from '../useScan';
+import BinList from './BinList';
 import FileList from './FileList';
 import ScanPanel from './ScanPanel';
 
@@ -17,15 +18,21 @@ const KINDS = [
  *
  * @param {Object} props           Props.
  * @param {Object} props.scan      Scan state when the page loaded.
+ * @param {number} props.binned    Number of files in the bin when the page loaded.
  * @param {string} props.exportUrl CSV export URL, without filters.
  * @return {JSX.Element} Screen.
  */
-export default function App( { scan: initialScan, exportUrl } ) {
+export default function App( {
+	scan: initialScan,
+	binned: initialBinned = 0,
+	exportUrl,
+} ) {
 	const scanner = useScan( initialScan );
 	const [ counts, setCounts ] = useState( null );
+	const [ binned, setBinned ] = useState( initialBinned );
 	const { finished } = scanner.scan;
 
-	const tabs = KINDS.map( ( { name, label } ) => ( {
+	const tabs = ( finished ? KINDS : [] ).map( ( { name, label } ) => ( {
 		name,
 		title: counts
 			? sprintf(
@@ -36,22 +43,37 @@ export default function App( { scan: initialScan, exportUrl } ) {
 			  )
 			: label,
 	} ) );
+	if ( finished || binned ) {
+		tabs.push( {
+			name: 'bin',
+			title: sprintf(
+				/* translators: %s: number of files. */
+				__( 'Bin (%s)', 'media-manager' ),
+				binned.toLocaleString()
+			),
+		} );
+	}
 
 	return (
 		<>
 			<ScanPanel { ...scanner } />
-			{ finished && (
+			{ tabs.length > 0 && (
 				<TabPanel className="media-manager-unused__tabs" tabs={ tabs }>
-					{ ( { name } ) => (
-						<FileList
-							key={ name }
-							kind={ name }
-							scanned={ finished }
-							counts={ counts?.[ name ] }
-							onCounts={ setCounts }
-							exportUrl={ exportUrl }
-						/>
-					) }
+					{ ( { name } ) =>
+						name === 'bin' ? (
+							<BinList onCount={ setBinned } />
+						) : (
+							<FileList
+								key={ name }
+								kind={ name }
+								scanned={ finished }
+								counts={ counts?.[ name ] }
+								onCounts={ setCounts }
+								onBinned={ setBinned }
+								exportUrl={ exportUrl }
+							/>
+						)
+					}
 				</TabPanel>
 			) }
 		</>

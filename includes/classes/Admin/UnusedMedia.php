@@ -7,7 +7,9 @@
 
 namespace Eighteen73\MediaManager\Admin;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use Eighteen73\MediaManager\Permissions\Capabilities;
+use Eighteen73\MediaManager\Permissions\EffectiveAcl;
 use Eighteen73\MediaManager\Rest\UnusedMediaController;
 use Eighteen73\MediaManager\Usage\MediaList;
 use Eighteen73\MediaManager\Usage\MediaReport;
@@ -16,7 +18,7 @@ use Eighteen73\MediaManager\Usage\Scanner;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Screen that lists media with no use found, and its CSV export.
+ * Screen that lists media with no use found and the bin, with its CSV export and previews of binned images.
  */
 class UnusedMedia {
 
@@ -35,6 +37,13 @@ class UnusedMedia {
 	public const EXPORT = 'media_manager_unused_csv';
 
 	/**
+	 * Preview action and nonce name.
+	 *
+	 * @var string
+	 */
+	private const PREVIEW = 'media_manager_bin_preview';
+
+	/**
 	 * Page hook suffix.
 	 *
 	 * @var string
@@ -50,6 +59,7 @@ class UnusedMedia {
 		add_action( 'admin_menu', [ $this, 'add_page' ] );
 		add_action( 'admin_enqueue_scripts', [ $this, 'enqueue' ] );
 		add_action( 'admin_post_' . self::EXPORT, [ $this, 'export' ] );
+		add_action( 'admin_post_' . self::PREVIEW, [ $this, 'preview' ] );
 	}
 
 	/**
@@ -111,6 +121,7 @@ class UnusedMedia {
 			'window.mediaManagerUnused = ' . wp_json_encode(
 				[
 					'scan'      => ( new UnusedMediaController() )->scan_state(),
+					'binned'    => Bin::count(),
 					'exportUrl' => add_query_arg(
 						[
 							'action'   => self::EXPORT,
@@ -126,6 +137,47 @@ class UnusedMedia {
 
 		wp_enqueue_style( 'media-manager-unused', MEDIA_MANAGER_URL . 'build/unused-media.css', [ 'wp-components' ], $asset['version'] );
 		wp_style_add_data( 'media-manager-unused', 'rtl', 'replace' );
+	}
+
+	/**
+	 * Address of a binned image's preview. Its file isn't public any more.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return string
+	 */
+	public static function preview_url( int $id ): string {
+		return add_query_arg(
+			[
+				'action'   => self::PREVIEW,
+				'id'       => $id,
+				'_wpnonce' => wp_create_nonce( self::PREVIEW ),
+			],
+			admin_url( 'admin-post.php' )
+		);
+	}
+
+	/**
+	 * Send a small version of a binned image.
+	 *
+	 * @return void
+	 */
+	public function preview(): void {
+		check_admin_referer( self::PREVIEW );
+
+		$id   = isset( $_GET['id'] ) ? absint( $_GET['id'] ) : 0;
+		$path = current_user_can( Capabilities::CLEANUP ) && ( new EffectiveAcl() )->can_view_attachment( $id ) ? ( new Bin() )->preview( $id ) : '';
+		if ( '' === $path ) {
+			wp_die( '', '', [ 'response' => 404 ] );
+		}
+
+		// The nonce is in the address, so the browser's copy is only used by this person for now.
+		header( 'Cache-Control: private, max-age=3600' );
+		header( 'Content-Type: ' . wp_check_filetype( $path, wp_get_mime_types() )['type'] );
+		header( 'Content-Length: ' . filesize( $path ) );
+		header( 'X-Content-Type-Options: nosniff' );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile -- Sent straight to the browser.
+		readfile( $path );
+		exit;
 	}
 
 	/**

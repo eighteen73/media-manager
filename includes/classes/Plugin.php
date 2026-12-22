@@ -13,6 +13,8 @@ use Eighteen73\MediaManager\Admin\MediaLibrary;
 use Eighteen73\MediaManager\Admin\NetworkSettings;
 use Eighteen73\MediaManager\Admin\Settings;
 use Eighteen73\MediaManager\Admin\UnusedMedia;
+use Eighteen73\MediaManager\Bin\Bin;
+use Eighteen73\MediaManager\CLI\BinCommands;
 use Eighteen73\MediaManager\CLI\Commands;
 use Eighteen73\MediaManager\ContentFolders\PostLifecycle;
 use Eighteen73\MediaManager\Folders\AttachmentQuery;
@@ -24,6 +26,7 @@ use Eighteen73\MediaManager\PrivateMedia\Delivery;
 use Eighteen73\MediaManager\PrivateMedia\UrlFilters;
 use Eighteen73\MediaManager\Rest\AssignmentsController;
 use Eighteen73\MediaManager\Rest\AttachmentFields;
+use Eighteen73\MediaManager\Rest\BinController;
 use Eighteen73\MediaManager\Rest\FoldersController;
 use Eighteen73\MediaManager\Rest\PreferencesController;
 use Eighteen73\MediaManager\Rest\UnusedMediaController;
@@ -61,6 +64,7 @@ class Plugin {
 		( new UrlFilters() )->register();
 		( new DeletionCleanup() )->register();
 		( new UsageStore() )->register();
+		( new Bin() )->register();
 		( new Assets() )->register();
 		( new MediaLibrary() )->register();
 		( new AttachmentEdit() )->register();
@@ -75,6 +79,7 @@ class Plugin {
 
 		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
 			\WP_CLI::add_command( 'media-manager', Commands::class );
+			\WP_CLI::add_command( 'media-manager bin', BinCommands::class );
 		}
 	}
 
@@ -115,6 +120,7 @@ class Plugin {
 		( new PreferencesController() )->register_routes();
 		( new UsageController() )->register_routes();
 		( new UnusedMediaController() )->register_routes();
+		( new BinController() )->register_routes();
 
 		if ( is_multisite() ) {
 			( new SharedFoldersController() )->register_routes();

@@ -7,9 +7,7 @@
 
 namespace Eighteen73\MediaManager\Usage;
 
-use Eighteen73\MediaManager\Folders\FolderTaxonomy;
-use Eighteen73\MediaManager\Permissions\AccessPolicy;
-use Eighteen73\MediaManager\Permissions\EffectiveAcl;
+use Eighteen73\MediaManager\Permissions\MediaAccess;
 use Generator;
 
 defined( 'ABSPATH' ) || exit;
@@ -18,13 +16,6 @@ defined( 'ABSPATH' ) || exit;
  * Lists the files in a report that the current user may see.
  */
 class MediaList {
-
-	/**
-	 * Folder filter for files that aren't in a folder.
-	 *
-	 * @var int
-	 */
-	public const NO_FOLDER = -1;
 
 	/**
 	 * Files per read.
@@ -41,25 +32,11 @@ class MediaList {
 	private MediaReport $report;
 
 	/**
-	 * Folder IDs keyed by attachment ID.
+	 * Folders, and what the user can see.
 	 *
-	 * @var array<int, int[]>
+	 * @var MediaAccess
 	 */
-	private array $folders = [];
-
-	/**
-	 * Folders the user can open, as ID => true. Null when they can see every file.
-	 *
-	 * @var array<int, bool>|null
-	 */
-	private ?array $accessible = null;
-
-	/**
-	 * Whether the user can see files that aren't in a folder.
-	 *
-	 * @var bool
-	 */
-	private bool $sees_loose_files;
+	private MediaAccess $access;
 
 	/**
 	 * Constructor.
@@ -68,42 +45,29 @@ class MediaList {
 	 */
 	public function __construct( MediaReport $report ) {
 		$this->report = $report;
-
-		$rows = Database::rows(
-			'SELECT r.object_id, t.term_id FROM {term_relationships} r INNER JOIN {term_taxonomy} t ON t.term_taxonomy_id = r.term_taxonomy_id WHERE t.taxonomy = %s',
-			[ FolderTaxonomy::NAME ]
-		);
-		foreach ( $rows as $row ) {
-			$this->folders[ (int) $row->object_id ][] = (int) $row->term_id;
-		}
-
-		// The same rules as EffectiveAcl::can_view_attachment(), without a query per file.
-		$access                 = new AccessPolicy();
-		$this->sees_loose_files = $access->can_view_folders();
-		if ( ! $access->can_edit_folders() ) {
-			$this->accessible = array_fill_keys( ( new EffectiveAcl() )->accessible_folder_ids(), true );
-		}
+		$this->access = new MediaAccess();
 	}
 
 	/**
 	 * Find files.
 	 *
 	 * @param array{kind?: string, status?: string, folder?: int, search?: string, orderby?: string, order?: string} $args Filters. Leave one out for any.
+	 * @param callable|null                                                                                          $only Optional. Given a file from MediaReport::files(), whether it can match.
 	 * @return array{ids: int[], counts: array<string, array<string, array{files: int, bytes: int}>>} Matching files in order, and totals per kind and status before filtering.
 	 */
-	public function find( array $args ): array {
+	public function find( array $args, ?callable $only = null ): array {
 		$kind    = $args['kind'] ?? '';
 		$status  = $args['status'] ?? '';
 		$search  = trim( $args['search'] ?? '' );
 		$orderby = $args['orderby'] ?? 'size';
-		$folders = $this->folder_filter( (int) ( $args['folder'] ?? 0 ) );
+		$folders = $this->access->folder_filter( (int) ( $args['folder'] ?? 0 ) );
 		$counts  = [];
 		$ids     = [];
 		$keys    = [];
 
 		foreach ( $this->report->files() as $file ) {
 			$id = $file['id'];
-			if ( ! $this->can_see( $id ) ) {
+			if ( ! $this->access->can_see( $id ) ) {
 				continue;
 			}
 
@@ -120,10 +84,13 @@ class MediaList {
 			if ( ( $kind && $kind !== $file['kind'] ) || ( $status && $status !== $file['status'] ) ) {
 				continue;
 			}
-			if ( null !== $folders && ! array_intersect( $this->folders[ $id ] ?? [ self::NO_FOLDER ], $folders ) ) {
+			if ( ! $this->access->is_in( $id, $folders ) ) {
 				continue;
 			}
 			if ( '' !== $search && false === mb_stripos( $file['title'] . "\n" . $file['file'], $search ) ) {
+				continue;
+			}
+			if ( $only && ! $only( $file ) ) {
 				continue;
 			}
 
@@ -143,6 +110,64 @@ class MediaList {
 			'ids'    => $ids,
 			'counts' => $counts,
 		];
+	}
+
+	/**
+	 * Every file matching some filters that something can be done to, once each.
+	 *
+	 * @param array  $args   Filters, as for find().
+	 * @param string $action bin, keep or stop-keeping.
+	 * @return array{ids: int[], entries: int, bytes: int} One ID per file, how many library entries they have, and their size.
+	 */
+	public function matching( array $args, string $action ): array {
+		$sizes = [];
+		$found = $this->find(
+			$args,
+			static function ( array $file ) use ( $action, &$sizes ): bool {
+				$sizes[ $file['id'] ] = $file['size'];
+
+				return self::allows( $action, $file );
+			}
+		);
+
+		$seen   = [];
+		$result = [
+			'ids'     => [],
+			'entries' => 0,
+			'bytes'   => 0,
+		];
+		foreach ( $found['ids'] as $id ) {
+			++$result['entries'];
+			// Entries that share a file, such as one per language, change together.
+			if ( isset( $seen[ $id ] ) ) {
+				continue;
+			}
+			$seen            += array_fill_keys( array_merge( [ $id ], $this->report->copies( $id ) ), true );
+			$result['ids'][]  = $id;
+			$result['bytes'] += $sizes[ $id ];
+		}
+
+		return $result;
+	}
+
+	/**
+	 * Whether something can be done to a file.
+	 *
+	 * @param string $action bin, keep or stop-keeping.
+	 * @param array  $file   File from MediaReport::files().
+	 * @return bool
+	 */
+	private static function allows( string $action, array $file ): bool {
+		switch ( $action ) {
+			case 'bin':
+				return MediaReport::UNUSED === $file['status'];
+			case 'keep':
+				return in_array( $file['status'], [ MediaReport::UNUSED, MediaReport::POSSIBLE, MediaReport::UNCHECKED ], true );
+			case 'stop-keeping':
+				return MediaReport::PROTECTED === $file['status'] && 'keep' === $file['protected_by'];
+		}
+
+		return false;
 	}
 
 	/**
@@ -166,7 +191,7 @@ class MediaList {
 
 				$file            = $files[ $id ];
 				$file['title']   = self::plain( $file['title'] );
-				$file['folders'] = $this->folder_names( $id );
+				$file['folders'] = $this->access->folder_names( $id );
 				$file['parent']  = $file['uploaded_to'] && current_user_can( 'read_post', $file['uploaded_to'] ) ? get_post( $file['uploaded_to'] ) : null;
 				$file['notes']   = MediaReport::notes( $file );
 
@@ -182,14 +207,7 @@ class MediaList {
 	 * @return bool
 	 */
 	public function can_see( int $id ): bool {
-		if ( null === $this->accessible ) {
-			return true;
-		}
-		if ( ! isset( $this->folders[ $id ] ) ) {
-			return $this->sees_loose_files;
-		}
-
-		return (bool) array_intersect_key( array_flip( $this->folders[ $id ] ), $this->accessible );
+		return $this->access->can_see( $id );
 	}
 
 	/**
@@ -200,44 +218,5 @@ class MediaList {
 	 */
 	public static function plain( string $text ): string {
 		return html_entity_decode( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
-	}
-
-	/**
-	 * Folders to match for a folder filter: the folder and those inside it.
-	 *
-	 * @param int $folder Folder ID, NO_FOLDER, or 0 for any.
-	 * @return int[]|null Null for any.
-	 */
-	private function folder_filter( int $folder ): ?array {
-		if ( 0 === $folder ) {
-			return null;
-		}
-		if ( $folder < 0 ) {
-			return [ self::NO_FOLDER ];
-		}
-
-		$children = get_term_children( $folder, FolderTaxonomy::NAME );
-		$folders  = array_merge( [ $folder ], is_array( $children ) ? array_map( 'intval', $children ) : [] );
-
-		// Don't reveal which files are in a folder the user can't open.
-		return null === $this->accessible ? $folders : array_values( array_intersect( $folders, array_keys( $this->accessible ) ) );
-	}
-
-	/**
-	 * Names of a file's folders that the user can open.
-	 *
-	 * @param int $id Attachment ID.
-	 * @return string[]
-	 */
-	private function folder_names( int $id ): array {
-		$names = [];
-		foreach ( $this->folders[ $id ] ?? [] as $folder ) {
-			$term = null === $this->accessible || isset( $this->accessible[ $folder ] ) ? get_term( $folder, FolderTaxonomy::NAME ) : null;
-			if ( $term instanceof \WP_Term ) {
-				$names[] = self::plain( $term->name );
-			}
-		}
-
-		return $names;
 	}
 }

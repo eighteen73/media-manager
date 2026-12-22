@@ -7,6 +7,7 @@
 
 namespace Eighteen73\MediaManager\Usage;
 
+use Eighteen73\MediaManager\Bin\Bin;
 use Generator;
 
 defined( 'ABSPATH' ) || exit;
@@ -91,12 +92,65 @@ class MediaReport {
 	 *
 	 * @param array{id: int, finished: int, max_id: int} $results Results from UsageStore::results().
 	 * @param UsageStore|null                            $store   Optional store.
+	 * @param array<int, string[]>|null                  $strengths Strengths keyed by attachment ID, if they aren't in the store.
 	 */
-	public function __construct( array $results, ?UsageStore $store = null ) {
+	public function __construct( array $results, ?UsageStore $store = null, ?array $strengths = null ) {
 		$this->results   = $results;
-		$this->strengths = ( $store ?? new UsageStore() )->strengths( $results['id'] );
+		$this->strengths = $strengths ?? ( $store ?? new UsageStore() )->strengths( $results['id'] );
 		$this->protected = ( new Protection() )->ids();
 		$this->linked    = LinkedMedia::build();
+	}
+
+	/**
+	 * Report on some attachments as things are now, without using a scan.
+	 *
+	 * Reads everything a scan does, so ask for them together.
+	 *
+	 * @param int[] $ids Attachment IDs. Only ask for the status of these.
+	 * @return self
+	 * @throws \Throwable When something can't be read.
+	 */
+	public static function live( array $ids ): self {
+		$linked = LinkedMedia::build();
+		$check  = $ids;
+		foreach ( $ids as $id ) {
+			// These can decide the status of the ones asked for.
+			foreach ( array_merge( $linked->copies( $id ), $linked->translations( $id ) ) as $other ) {
+				$check = array_merge( $check, [ $other ], $linked->copies( $other ) );
+			}
+		}
+		$check = array_values( array_unique( $check ) );
+
+		$usage     = new AttachmentUsage();
+		$strengths = [];
+		foreach ( $usage->references( $check, UsageSources::all(), true ) as $reference ) {
+			$strengths[ $reference['attachment_id'] ][] = $reference['strength'];
+		}
+		foreach ( $check as $id ) {
+			if ( $usage->filter( [], $id ) ) {
+				$strengths[ $id ][] = ReferenceCollection::USED;
+			}
+		}
+
+		return new self(
+			[
+				'id'       => 0,
+				'finished' => time(),
+				'max_id'   => PHP_INT_MAX,
+			],
+			null,
+			$strengths
+		);
+	}
+
+	/**
+	 * Other attachments that share a file.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return int[]
+	 */
+	public function copies( int $id ): array {
+		return $this->linked->copies( $id );
 	}
 
 	/**
@@ -167,7 +221,7 @@ class MediaReport {
 	 * @param int $id Attachment ID.
 	 * @return int Attachment ID, or 0.
 	 */
-	private function used_translation( int $id ): int {
+	public function used_translation( int $id ): int {
 		$copies = $this->linked->copies( $id );
 
 		foreach ( array_diff( $this->linked->translations( $id ), $copies ) as $translation ) {
@@ -237,9 +291,9 @@ class MediaReport {
 				FROM {posts} p
 				LEFT JOIN {postmeta} f ON f.post_id = p.ID AND f.meta_key = '_wp_attached_file'
 				LEFT JOIN {postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_attachment_metadata'
-				WHERE p.post_type = 'attachment' AND p.post_status <> 'trash' AND p.ID > %d {$where}
+				WHERE p.post_type = 'attachment' AND p.post_status NOT IN ( 'trash', %s ) AND p.ID > %d {$where}
 				GROUP BY p.ID ORDER BY p.ID LIMIT %d",
-				[ $last, self::BATCH ]
+				[ Bin::STATUS, $last, self::BATCH ]
 			);
 			$more = count( $rows ) >= self::BATCH;
 

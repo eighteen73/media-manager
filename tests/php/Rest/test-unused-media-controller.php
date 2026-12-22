@@ -10,8 +10,10 @@ use Eighteen73\MediaManager\Folders\FolderService;
 use Eighteen73\MediaManager\Folders\FolderTaxonomy;
 use Eighteen73\MediaManager\Install\Installer;
 use Eighteen73\MediaManager\Permissions\Capabilities;
+use Eighteen73\MediaManager\Permissions\MediaAccess;
 use Eighteen73\MediaManager\Rest\UnusedMediaController;
 use Eighteen73\MediaManager\SharedMedia\NetworkLibrary;
+use Eighteen73\MediaManager\Usage\Database;
 use Eighteen73\MediaManager\Usage\MediaList;
 use Eighteen73\MediaManager\Usage\Protection;
 use Eighteen73\MediaManager\Usage\Scanner;
@@ -116,6 +118,7 @@ class Test_Unused_Media_Controller extends WP_UnitTestCase {
 		] as $role => $status ) {
 			wp_set_current_user( $role ? self::factory()->user->create( [ 'role' => $role ] ) : 0 );
 			$this->assertSame( $status, $this->request( 'GET' )->get_status() );
+			$this->assertSame( $status, $this->request( 'GET', '/matching', [ 'action' => 'bin' ] )->get_status() );
 			$this->assertSame( $status, $this->request( 'POST', '/scan' )->get_status() );
 			$this->assertSame( $status, $this->request( 'POST', '/scan/step' )->get_status() );
 			$this->assertSame( $status, $this->request( 'GET', "/{$id}/mentions" )->get_status() );
@@ -171,9 +174,9 @@ class Test_Unused_Media_Controller extends WP_UnitTestCase {
 		$before = ( new UsageStore() )->scan();
 
 		$other = new wpdb( DB_USER, DB_PASSWORD, DB_NAME, DB_HOST );
-		$name  = ( new ReflectionMethod( UsageStore::class, 'lock_name' ) );
+		$name  = ( new ReflectionMethod( Database::class, 'lock_name' ) );
 		$name->setAccessible( true );
-		$name = $name->invoke( new UsageStore() );
+		$name = $name->invoke( null, 'scan' );
 		$this->assertSame( '1', $other->get_var( $other->prepare( 'SELECT GET_LOCK( %s, 0 )', $name ) ) );
 
 		$this->assertSame( $before, ( new Scanner() )->step() );
@@ -261,7 +264,7 @@ class Test_Unused_Media_Controller extends WP_UnitTestCase {
 		$this->scan();
 
 		$this->assertSame( [ $inside, $top ], $this->listed( [ 'folder' => $parent->term_id ] ) );
-		$this->assertSame( [ $loose ], $this->listed( [ 'folder' => MediaList::NO_FOLDER ] ) );
+		$this->assertSame( [ $loose ], $this->listed( [ 'folder' => MediaAccess::NO_FOLDER ] ) );
 		$items = $this->request( 'GET', '', [ 'search' => 'top' ] )->get_data()['items'];
 		$this->assertSame( [ 'Parent & more' ], $items[0]['folders'] );
 
@@ -281,7 +284,10 @@ class Test_Unused_Media_Controller extends WP_UnitTestCase {
 				'keep' => true,
 			]
 		);
-		$this->assertSame( [ $loose ], $response->get_data()['updated'] );
+		$this->assertSame( [ $loose ], $response->get_data()['done'] );
+		$this->assertSame( '#' . $hidden, $response->get_data()['refused'][0]['title'] );
+		$matching = $this->request( 'GET', '/matching', [ 'action' => 'keep' ] )->get_data();
+		$this->assertSame( [ $inside, $top ], $matching['ids'] );
 		$this->assertSame( '', get_post_meta( $hidden, Protection::META_KEEP, true ) );
 	}
 
@@ -318,6 +324,44 @@ class Test_Unused_Media_Controller extends WP_UnitTestCase {
 			]
 		);
 		$this->assertCount( 3, $this->listed( [ 'status' => 'unused' ] ) );
+	}
+
+	/**
+	 * Matching lists every file that can be changed, once each, whatever page is showing.
+	 *
+	 * @return void
+	 */
+	public function test_matching() {
+		$big    = $this->attachment( '2026/01/big.jpg', 3000 );
+		$shared = $this->attachment( '2026/01/shared.jpg', 2000 );
+		$copy   = $this->attachment( '2026/01/shared.jpg', 2000 );
+		$kept   = $this->attachment( '2026/01/kept.jpg', 1000 );
+		$used   = $this->attachment( '2026/01/used.jpg', 500 );
+		self::factory()->post->create( [ 'post_content' => "<!-- wp:image {\"id\":{$used}} --><!-- /wp:image -->" ] );
+		$folder = ( new FolderService() )->create( 'Protected', 0 );
+		update_term_meta( $folder->term_id, Protection::META_FOLDER, 1 );
+		$in_folder = $this->attachment( '2026/01/in-folder.jpg', 100 );
+		wp_set_object_terms( $in_folder, [ $folder->term_id ], FolderTaxonomy::NAME );
+		( new Protection() )->keep( [ $kept ], true );
+		$this->scan();
+
+		$matching = function ( string $action, array $params = [] ): array {
+			return $this->request( 'GET', '/matching', [ 'action' => $action ] + $params )->get_data();
+		};
+
+		// Whatever the filters, only files the action applies to.
+		$found = $matching( 'bin' );
+		$this->assertSame( $big, $found['ids'][0] );
+		$this->assertCount( 2, $found['ids'] );
+		$this->assertContains( $found['ids'][1], [ $shared, $copy ] );
+		$this->assertSame( 3, $found['entries'] );
+		$this->assertSame( size_format( 5000, 1 ), $found['size'] );
+
+		$this->assertSame( [ $big ], $matching( 'bin', [ 'search' => 'big' ] )['ids'] );
+		$this->assertSame( [], $matching( 'bin', [ 'kind' => 'document' ] )['ids'] );
+		$this->assertSame( [], $matching( 'bin', [ 'status' => 'used' ] )['ids'] );
+		$this->assertSame( [ $kept ], $matching( 'stop-keeping', [ 'status' => 'protected' ] )['ids'] );
+		$this->assertSame( 400, $this->request( 'GET', '/matching' )->get_status() );
 	}
 
 	/**

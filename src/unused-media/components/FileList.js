@@ -1,15 +1,20 @@
-import { Button, Notice, SnackbarList } from '@wordpress/components';
+import { Button, Notice } from '@wordpress/components';
 import { DataViews } from '@wordpress/dataviews/wp';
 import { dateI18n, getSettings } from '@wordpress/date';
 import { useCallback, useEffect, useMemo, useState } from '@wordpress/element';
 import { __, _n, sprintf } from '@wordpress/i18n';
-import { pin, search } from '@wordpress/icons';
+import { pin, search, trash } from '@wordpress/icons';
 import { addQueryArgs } from '@wordpress/url';
 
 import { fetchFolders } from '../../admin/api';
 import { flattenFolderOptions } from '../../admin/utils/flattenFolderOptions';
-import { fetchFiles, filtersFromView, keepFiles } from '../api';
+import { fetchFiles, fetchMatching, filtersFromView } from '../api';
+import { CHANGES, messageAfter, withoutProblems } from '../changes';
+import { runChange } from '../runChange';
+import ChangeAll from './ChangeAll';
+import ConfirmChange from './ConfirmChange';
 import Mentions from './Mentions';
+import Messages from './Messages';
 
 const NO_FOLDER = -1;
 
@@ -20,6 +25,34 @@ const STATUSES = [
 	{ value: 'used', label: __( 'In use', 'media-manager' ) },
 	{ value: 'unchecked', label: __( 'Not checked yet', 'media-manager' ) },
 ];
+
+const KINDS = {
+	image: __( 'Images', 'media-manager' ),
+	document: __( 'Documents', 'media-manager' ),
+	media: __( 'Audio and video', 'media-manager' ),
+};
+
+// More than this and undoing it shows its progress.
+const MANY = 100;
+
+const ALL = {
+	bin: {
+		title: __( 'Move all matching files to the bin?', 'media-manager' ),
+		confirmLabel: __( 'Move all to bin', 'media-manager' ),
+	},
+	restore: {
+		title: __( 'Restoring files', 'media-manager' ),
+		confirmLabel: __( 'Restore all', 'media-manager' ),
+	},
+	keep: {
+		title: __( 'Keep all matching files?', 'media-manager' ),
+		confirmLabel: __( 'Keep all', 'media-manager' ),
+	},
+	'stop-keeping': {
+		title: __( 'Stop keeping all matching files?', 'media-manager' ),
+		confirmLabel: __( 'Stop keeping all', 'media-manager' ),
+	},
+};
 
 const PROTECTED_BY = {
 	keep: __( 'Kept', 'media-manager' ),
@@ -148,6 +181,94 @@ function getFields( folders ) {
 }
 
 /**
+ * Buttons for changing every file that matches the filters.
+ *
+ * Only for a status they make sense for, so it's clear what will change.
+ *
+ * @param {Object}   props          Props.
+ * @param {string}   props.status   Status being shown.
+ * @param {number}   props.total    Files matching the filters.
+ * @param {Function} props.onChoose Called with bin, keep or stop-keeping.
+ * @return {?JSX.Element} Buttons.
+ */
+function AllButtons( { status, total, onChoose } ) {
+	// One file has its own buttons.
+	if ( total < 2 ) {
+		return null;
+	}
+
+	const buttons = [];
+	if ( status === 'unused' ) {
+		buttons.push( [
+			'bin',
+			sprintf(
+				/* translators: %s: number of files. */
+				__( 'Move all %s to bin', 'media-manager' ),
+				total.toLocaleString()
+			),
+		] );
+	}
+	if ( [ 'unused', 'possible', 'unchecked' ].includes( status ) ) {
+		buttons.push( [
+			'keep',
+			sprintf(
+				/* translators: %s: number of files. */
+				__( 'Keep all %s', 'media-manager' ),
+				total.toLocaleString()
+			),
+		] );
+	}
+	if ( status === 'protected' ) {
+		buttons.push( [
+			'stop-keeping',
+			__( 'Stop keeping all', 'media-manager' ),
+		] );
+	}
+
+	return buttons.map( ( [ action, label ] ) => (
+		<Button
+			key={ action }
+			variant="tertiary"
+			size="compact"
+			aria-haspopup="dialog"
+			onClick={ () => onChoose( action ) }
+		>
+			{ label }
+		</Button>
+	) );
+}
+
+/**
+ * What happens to files moved to the bin.
+ *
+ * @param {Object} props      Props.
+ * @param {string} props.kind Kind of file.
+ * @return {JSX.Element} Text.
+ */
+function BinWarning( { kind } ) {
+	return (
+		<>
+			<p>
+				{ __(
+					'This takes the files off the site, so any link to them stops working. You can restore them from the bin.',
+					'media-manager'
+				) }
+			</p>
+			{ kind === 'document' && (
+				<p>
+					<strong>
+						{ __(
+							'Check that nobody needs these documents. Links in emails, search engines and other websites will break, and a scan can’t see those.',
+							'media-manager'
+						) }
+					</strong>
+				</p>
+			) }
+		</>
+	);
+}
+
+/**
  * Totals for the kind of file being shown.
  *
  * @param {Object} props        Props.
@@ -207,6 +328,7 @@ function Summary( { counts } ) {
  * @param {string}   props.scanned   When the results shown were found.
  * @param {?Object}  props.counts    Totals for this kind.
  * @param {Function} props.onCounts  Called with the totals for every kind.
+ * @param {Function} props.onBinned  Called with the number of files in the bin.
  * @param {string}   props.exportUrl CSV export URL, without filters.
  * @return {JSX.Element} List.
  */
@@ -215,6 +337,7 @@ export default function FileList( {
 	scanned,
 	counts,
 	onCounts,
+	onBinned,
 	exportUrl,
 } ) {
 	const [ view, setView ] = useState( DEFAULT_VIEW );
@@ -225,6 +348,8 @@ export default function FileList( {
 	const [ message, setMessage ] = useState( null );
 	const [ folders, setFolders ] = useState( [] );
 	const [ reloads, setReloads ] = useState( 0 );
+	// What's being done to every matching file: an action, or the IDs of one being undone.
+	const [ all, setAll ] = useState( null );
 
 	const filters = filtersFromView( kind, view );
 	const query = JSON.stringify( {
@@ -286,37 +411,35 @@ export default function FileList( {
 		};
 	}, [ query, scanned, reloads, onCounts ] );
 
-	const keep = useCallback( async ( ids, shouldKeep ) => {
-		try {
-			const { updated } = await keepFiles( ids, shouldKeep );
-			const content = shouldKeep
-				? sprintf(
-						/* translators: %d: number of files. */
-						_n(
-							'%d file kept. It won’t be listed as unused again.',
-							'%d files kept. They won’t be listed as unused again.',
-							updated.length,
-							'media-manager'
-						),
-						updated.length
-				  )
-				: sprintf(
-						/* translators: %d: number of files. */
-						_n(
-							'%d file is no longer kept.',
-							'%d files are no longer kept.',
-							updated.length,
-							'media-manager'
-						),
-						updated.length
-				  );
-			setMessage( { content, undo: shouldKeep ? updated : null } );
-			setSelection( [] );
-			setReloads( ( count ) => count + 1 );
-		} catch ( error ) {
-			setMessage( { content: error.message, isError: true } );
-		}
+	const refresh = useCallback( () => {
+		setSelection( [] );
+		setReloads( ( count ) => count + 1 );
 	}, [] );
+
+	const afterChange = useCallback(
+		( action, result ) => {
+			setMessage( messageAfter( action, result ) );
+			if ( result.count !== undefined ) {
+				onBinned( result.count );
+			}
+			refresh();
+		},
+		[ onBinned, refresh ]
+	);
+
+	const run = useCallback(
+		async ( action, ids ) => {
+			if ( ids.length > MANY ) {
+				setAll( { action, ids } );
+				return;
+			}
+			afterChange(
+				action,
+				await runChange( ids, CHANGES[ action ].request )
+			);
+		},
+		[ afterChange ]
+	);
 
 	const fields = useMemo( () => getFields( folders ), [ folders ] );
 	const actions = useMemo(
@@ -333,9 +456,9 @@ export default function FileList( {
 						item.status
 					),
 				callback: ( items ) =>
-					keep(
-						items.map( ( { id } ) => id ),
-						true
+					run(
+						'keep',
+						items.map( ( { id } ) => id )
 					),
 			},
 			{
@@ -347,10 +470,31 @@ export default function FileList( {
 					item.status === 'protected' &&
 					item.protected_by === 'keep',
 				callback: ( items ) =>
-					keep(
-						items.map( ( { id } ) => id ),
-						false
+					run(
+						'stop-keeping',
+						items.map( ( { id } ) => id )
 					),
+			},
+			{
+				id: 'bin',
+				label: __( 'Move to bin', 'media-manager' ),
+				icon: trash,
+				isPrimary: true,
+				supportsBulk: true,
+				isEligible: ( item ) =>
+					item.can_edit && item.status === 'unused',
+				RenderModal: ( props ) => (
+					<ConfirmChange
+						{ ...props }
+						change={ CHANGES.bin.request }
+						confirmLabel={ __( 'Move to bin', 'media-manager' ) }
+						onDone={ ( result ) =>
+							afterChange( 'bin', withoutProblems( result ) )
+						}
+					>
+						<BinWarning kind={ kind } />
+					</ConfirmChange>
+				),
 			},
 			{
 				id: 'mentions',
@@ -361,28 +505,18 @@ export default function FileList( {
 				RenderModal: Mentions,
 			},
 		],
-		[ keep ]
+		[ run, kind, afterChange ]
 	);
 
-	// Fixed to the window, so it's in view however far down the list you are.
-	const messages = message
-		? [
-				{
-					id: message.content,
-					content: message.content,
-					explicitDismiss: !! message.isError,
-					actions: message.undo
-						? [
-								{
-									label: __( 'Undo', 'media-manager' ),
-									onClick: () => keep( message.undo, false ),
-								},
-						  ]
-						: [],
-				},
-		  ]
-		: [];
 	const isFiltered = !! filters.search || !! filters.folder;
+	const scope = [
+		KINDS[ kind ],
+		STATUSES.find( ( { value } ) => value === filters.status )?.label,
+		folders.find( ( { value } ) => value === filters.folder )?.label,
+		filters.search && `“${ filters.search }”`,
+	]
+		.filter( Boolean )
+		.join( ' · ' );
 
 	return (
 		<>
@@ -432,19 +566,50 @@ export default function FileList( {
 						</p>
 					}
 					header={
-						<Button
-							variant="tertiary"
-							size="compact"
-							href={ addQueryArgs( exportUrl, filters ) }
-						>
-							{ __( 'Export CSV', 'media-manager' ) }
-						</Button>
+						<>
+							{ ! isLoading && (
+								<AllButtons
+									status={ filters.status }
+									total={ result.total }
+									onChoose={ ( action ) =>
+										setAll( { action } )
+									}
+								/>
+							) }
+							<Button
+								variant="tertiary"
+								size="compact"
+								href={ addQueryArgs( exportUrl, filters ) }
+							>
+								{ __( 'Export CSV', 'media-manager' ) }
+							</Button>
+						</>
 					}
 				/>
 			</div>
-			<SnackbarList
-				className="media-manager-unused__messages"
-				notices={ messages }
+			{ all && (
+				<ChangeAll
+					{ ...ALL[ all.action ] }
+					ids={ all.ids }
+					autoStart={ !! all.ids }
+					load={
+						all.ids
+							? undefined
+							: () => fetchMatching( filters, all.action )
+					}
+					scope={ scope }
+					change={ CHANGES[ all.action ].request }
+					onDone={ ( result ) =>
+						afterChange( all.action, withoutProblems( result ) )
+					}
+					onClose={ () => setAll( null ) }
+				>
+					{ all.action === 'bin' && <BinWarning kind={ kind } /> }
+				</ChangeAll>
+			) }
+			<Messages
+				message={ message }
+				onUndo={ run }
 				onRemove={ () => setMessage( null ) }
 			/>
 		</>

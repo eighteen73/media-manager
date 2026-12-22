@@ -27,6 +27,7 @@ jest.mock( '@wordpress/components', () => ( {
 	TabPanel: ( { tabs, children } ) => children( tabs[ 0 ] ),
 } ) );
 // The list is covered by the browser tests.
+jest.mock( './BinList', () => () => <div>bin</div> );
 jest.mock( './FileList', () => ( { kind } ) => <div>{ `list of ${ kind }` }</div> );
 
 const state = ( changes ) => ( {

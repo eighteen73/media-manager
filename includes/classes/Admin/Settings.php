@@ -231,6 +231,13 @@ class Settings {
 			esc_attr( $class ),
 			esc_html( $health['message'] )
 		);
+
+		if ( ( new StorageConfig() )->is_lost_on_deploy() ) {
+			printf(
+				'<div class="notice notice-error inline"><p>%s</p></div>',
+				esc_html__( 'This folder is replaced each time the site is deployed. Private files will be lost once old releases are cleared. Share the folder between releases, or choose one outside the release.', 'media-manager' )
+			);
+		}
 	}
 
 	/**

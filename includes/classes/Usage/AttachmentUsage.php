@@ -92,17 +92,19 @@ class AttachmentUsage {
 	/**
 	 * Every reference to some attachments, read live.
 	 *
-	 * A source that can't be read is skipped with a warning: here, showing the
-	 * other uses is better than showing none.
+	 * A source that can't be read is skipped with a warning, because showing the
+	 * other uses is better than showing none. Before removing files, be strict.
 	 *
 	 * Uses of another attachment with the same file (e.g. in another language)
 	 * are included, because deleting the file would affect them.
 	 *
 	 * @param int[]                 $attachment_ids Attachment IDs.
 	 * @param array<string, Source> $sources        Sources to read.
+	 * @param bool                  $strict         Throw if anything can't be read.
 	 * @return array[] References, as returned by ReferenceCollection::take().
+	 * @throws Throwable When strict and something can't be read.
 	 */
-	public function references( array $attachment_ids, array $sources ): array {
+	public function references( array $attachment_ids, array $sources, bool $strict = false ): array {
 		$owners = [];
 		try {
 			$linked = LinkedMedia::build();
@@ -112,6 +114,9 @@ class AttachmentUsage {
 				}
 			}
 		} catch ( Throwable $error ) {
+			if ( $strict ) {
+				throw $error;
+			}
 			wp_trigger_error( __METHOD__, esc_html( "Couldn't check for media sharing a file: {$error->getMessage()}" ), E_USER_WARNING );
 		}
 		foreach ( $attachment_ids as $id ) {
@@ -128,6 +133,9 @@ class AttachmentUsage {
 					$cursor = $source->read( $cursor, $extractor, $found );
 				} while ( null !== $cursor );
 			} catch ( Throwable $error ) {
+				if ( $strict ) {
+					throw $error;
+				}
 				wp_trigger_error( __METHOD__, esc_html( "Couldn't check {$name} for media: {$error->getMessage()}" ), E_USER_WARNING );
 			}
 		}

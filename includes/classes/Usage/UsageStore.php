@@ -130,14 +130,11 @@ class UsageStore {
 	/**
 	 * Take the lock that lets one request work on a scan at a time.
 	 *
-	 * The database frees it if the request dies.
-	 *
 	 * @param int $wait Seconds to wait for it.
 	 * @return bool Whether it was free.
 	 */
 	public function lock( int $wait = 0 ): bool {
-		// Null means the database doesn't support locks: carry on without.
-		return '0' !== ( Database::column( 'SELECT GET_LOCK( %s, %d )', [ $this->lock_name(), $wait ] )[0] ?? null );
+		return Database::lock( 'scan', $wait );
 	}
 
 	/**
@@ -146,16 +143,7 @@ class UsageStore {
 	 * @return void
 	 */
 	public function unlock(): void {
-		Database::column( 'SELECT RELEASE_LOCK( %s )', [ $this->lock_name() ] );
-	}
-
-	/**
-	 * Lock name. Locks are shared by every database on the server.
-	 *
-	 * @return string
-	 */
-	private function lock_name(): string {
-		return 'media_manager_' . md5( DB_NAME . '|' . self::table() );
+		Database::unlock( 'scan' );
 	}
 
 	/**

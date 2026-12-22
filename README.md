@@ -46,7 +46,7 @@ E2E global setup authenticates as admin and activates Media Manager on the tests
 
 ## Finding unused media
 
-**Tools → Unused Media** lists media that isn't used anywhere. It only reports: nothing there deletes media.
+**Tools → Unused Media** lists media that isn't used anywhere. From there you can move files to a bin, restore them, or delete them permanently. See [The bin](#the-bin).
 
 1. Press **Scan media**. The scan runs while the page is open. If you leave, it pauses and carries on when you come back.
 2. Look through the images, documents, and audio and video. Filter by status or folder, search, sort, or export the list as a CSV.
@@ -68,6 +68,8 @@ wp media-manager unused --status=possible --type=all   # Files that may be in us
 wp media-manager usage 123                             # Where a file is used, checked live
 ```
 
+The `wp media-manager bin` commands are described under [The bin](#the-bin).
+
 Every file has one status:
 
 | Status | Meaning |
@@ -83,6 +85,36 @@ The scan is built for block-based sites. It hasn't been tested with page builder
 On multilingual sites, WPML and Polylang add a library entry for each language, usually all sharing one file. Entries that share a file always have the same status, so if one language uses it, none of them are listed as unused. A translation with its own file is `possible` while another language's version is in use, because these plugins can swap one for the other when a page loads.
 
 A scan can't see links from emails, search engines or other websites, so check documents before removing any. The network's shared library site can't be scanned yet, because its files are used on other sites.
+
+### The bin
+
+**Move to bin** takes files off the site without deleting them. The original and every resized copy move out of uploads into private storage, and the file leaves the Media Library. Anything that still links to it breaks, so mistakes show up while they can still be undone. A CDN or browser may show its own copy for a while longer.
+
+- **Checked again first.** The whole site is read again just before anything moves. Only files that are still `unused` are moved. The rest are left alone, with the reason.
+- **Every matching file** can be changed at once with the buttons above the list, such as **Move all 250 to bin**. They follow the search and filters, count the files before you confirm, and work in steps with a progress bar. If you stop or close the page, the rest stay as they are. The bin has the same for restoring and deleting.
+- **Restore** puts every file back where it was, with the same ID, folders and details. It never overwrites another file, and new uploads can't take a binned file's name.
+- **Delete permanently** also checks the site first, and refuses if something has used the file since. Nothing is deleted automatically, and binned files take up the same space until you delete them.
+- Library entries that share a file, such as one per language, are binned and restored together.
+
+```bash
+wp media-manager bin add 123 124             # Move files to the bin
+wp media-manager bin add --all --type=image  # Every image the last scan listed as unused
+wp media-manager bin list
+wp media-manager bin restore 123             # Or --all
+wp media-manager bin delete 123              # Or --all. Can't be undone
+```
+
+Restore or delete everything in the bin before removing the plugin. Binned files are in `media-manager-bin` inside private storage, laid out like uploads.
+
+#### Private storage and deployments
+
+Private folders and the bin both keep files in private storage, which is `private` in the project's root by default. With Deployer, or anything else that puts each release in a new folder, that folder must be shared between releases or **its files are lost when old releases are cleared**:
+
+```php
+add( 'shared_dirs', [ 'private' ] );
+```
+
+If files are already in the current release's `private` folder, copy them to `shared/private` on the server before deploying that change. Settings → Media Manager shows an error, and the bin is turned off, while the folder isn't shared.
 
 ### Extending detection
 
@@ -145,7 +177,9 @@ npx @wp-playground/cli server --auto-mount
 
 ### Unreleased
 
-- **New:** Tools → Unused Media lists media that isn't used anywhere, with filters, CSV export, and a **Keep** option for files that should stay. Folders have a new option, **Never list these files as unused**. It doesn't delete anything.
+- **New:** Tools → Unused Media lists media that isn't used anywhere, with filters, CSV export, and a **Keep** option for files that should stay. Folders have a new option, **Never list these files as unused**.
+- **New:** unused files can be moved to a bin, restored, or deleted permanently, from the same screen or with `wp media-manager bin`. See [The bin](#the-bin).
+- **New:** Settings → Media Manager shows an error if private storage is inside a release folder that deployments replace. See [Private storage and deployments](#private-storage-and-deployments).
 - **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`. Library entries that share a file, as WPML and Polylang create, are judged together.
 - **Change:** the warning before deleting media now also covers ACF and other custom fields, term and user images, widgets, theme settings and uploads hard-coded in the theme. Posts in the Trash now count as a use, and are labelled. A bulk delete is checked in one pass instead of one file at a time.
 - **Fix:** going back to **All files** wasn't remembered, so the Media Library reopened the last folder instead.

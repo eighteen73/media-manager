@@ -82,6 +82,40 @@ final class Database {
 	}
 
 	/**
+	 * Take a lock, so that one request at a time does something on this site.
+	 *
+	 * The database frees it if the request dies.
+	 *
+	 * @param string $name What it's for.
+	 * @param int    $wait Seconds to wait for it.
+	 * @return bool Whether it was free.
+	 */
+	public static function lock( string $name, int $wait = 0 ): bool {
+		// Null means the database doesn't support locks: carry on without.
+		return '0' !== ( self::column( 'SELECT GET_LOCK( %s, %d )', [ self::lock_name( $name ), $wait ] )[0] ?? null );
+	}
+
+	/**
+	 * Free a lock.
+	 *
+	 * @param string $name What it's for.
+	 * @return void
+	 */
+	public static function unlock( string $name ): void {
+		self::column( 'SELECT RELEASE_LOCK( %s )', [ self::lock_name( $name ) ] );
+	}
+
+	/**
+	 * Full lock name. Locks are shared by every database on the server.
+	 *
+	 * @param string $name What it's for.
+	 * @return string
+	 */
+	private static function lock_name( string $name ): string {
+		return 'media_manager_' . md5( DB_NAME . '|' . UsageStore::table() . '|' . $name );
+	}
+
+	/**
 	 * Fill in table names and placeholders.
 	 *
 	 * @param string $sql  SQL.

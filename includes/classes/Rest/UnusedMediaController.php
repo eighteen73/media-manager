@@ -8,6 +8,7 @@
 namespace Eighteen73\MediaManager\Rest;
 
 use Eighteen73\MediaManager\Permissions\Capabilities;
+use Eighteen73\MediaManager\Permissions\MediaAccess;
 use Eighteen73\MediaManager\Usage\AttachmentUsage;
 use Eighteen73\MediaManager\Usage\MediaList;
 use Eighteen73\MediaManager\Usage\MediaReport;
@@ -24,7 +25,7 @@ use WP_REST_Server;
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Runs scans, lists their results and marks files to keep. Nothing here deletes media.
+ * Runs scans, lists their results and marks files to keep. Nothing here deletes media: see BinController.
  */
 class UnusedMediaController extends WP_REST_Controller {
 
@@ -68,6 +69,23 @@ class UnusedMediaController extends WP_REST_Controller {
 	public function register_routes(): void {
 		$routes = [
 			''                        => [ WP_REST_Server::READABLE, 'get_items', $this->get_collection_params() ],
+			'/matching'               => [
+				WP_REST_Server::READABLE,
+				'get_matching',
+				array_diff_key(
+					$this->get_collection_params(),
+					[
+						'page'     => 0,
+						'per_page' => 0,
+					]
+				) + [
+					'action' => [
+						'required' => true,
+						'type'     => 'string',
+						'enum'     => [ 'bin', 'keep', 'stop-keeping' ],
+					],
+				],
+			],
 			'/(?P<id>[\d]+)/mentions' => [ WP_REST_Server::READABLE, 'get_mentions', [] ],
 			'/keep'                   => [
 				WP_REST_Server::CREATABLE,
@@ -78,7 +96,7 @@ class UnusedMediaController extends WP_REST_Controller {
 						'type'     => 'array',
 						'items'    => [ 'type' => 'integer' ],
 						'minItems' => 1,
-						'maxItems' => 100,
+						'maxItems' => 500,
 					],
 					'keep' => [
 						'required' => true,
@@ -219,6 +237,29 @@ class UnusedMediaController extends WP_REST_Controller {
 	}
 
 	/**
+	 * Every file matching the filters that something can be done to.
+	 *
+	 * @param WP_REST_Request $request Request.
+	 * @return WP_REST_Response|WP_Error
+	 */
+	public function get_matching( $request ) {
+		$report = $this->report();
+		if ( is_wp_error( $report ) ) {
+			return $report;
+		}
+
+		$found = ( new MediaList( $report ) )->matching( $request->get_params(), $request['action'] );
+
+		return new WP_REST_Response(
+			[
+				'ids'     => $found['ids'],
+				'entries' => $found['entries'],
+				'size'    => $found['bytes'] ? (string) size_format( $found['bytes'], 1 ) : '',
+			]
+		);
+	}
+
+	/**
 	 * Where the last scan found a file mentioned.
 	 *
 	 * @param WP_REST_Request $request Request.
@@ -273,26 +314,30 @@ class UnusedMediaController extends WP_REST_Controller {
 			return $report;
 		}
 
-		$list = new MediaList( $report );
-		$ids  = array_values(
-			array_filter(
-				array_unique( $request['ids'] ),
-				static function ( int $id ) use ( $list ): bool {
-					return 'attachment' === get_post_type( $id ) && current_user_can( 'edit_post', $id ) && $list->can_see( $id );
-				}
-			)
-		);
-		if ( ! $ids ) {
-			return new WP_Error(
-				'media_manager_forbidden',
-				__( 'Sorry, you are not allowed to change these files.', 'media-manager' ),
-				[ 'status' => rest_authorization_required_code() ]
-			);
+		$access  = new MediaAccess();
+		$ids     = [];
+		$refused = [];
+		_prime_post_caches( $request['ids'], false, true );
+		foreach ( array_unique( $request['ids'] ) as $id ) {
+			if ( 'attachment' === get_post_type( $id ) && current_user_can( 'edit_post', $id ) && $access->can_see( $id ) ) {
+				$ids[] = $id;
+				continue;
+			}
+			$refused[] = [
+				'id'     => $id,
+				'title'  => $access->label( $id ),
+				'reason' => __( 'You don’t have permission to change it.', 'media-manager' ),
+			];
 		}
 
 		( new Protection() )->keep( $ids, $request['keep'] );
 
-		return new WP_REST_Response( [ 'updated' => $ids ] );
+		return new WP_REST_Response(
+			[
+				'done'    => $ids,
+				'refused' => $refused,
+			]
+		);
 	}
 
 	/**
