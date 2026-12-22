@@ -168,23 +168,80 @@ class Test_Attachment_Usage extends WP_UnitTestCase {
 	}
 
 	/**
-	 * Trashed posts and revisions don't count.
+	 * Revisions don't count.
 	 *
 	 * @return void
 	 */
-	public function test_trash_and_revisions_ignored() {
-		$block = '<img class="wp-image-' . $this->attachment_id . '"/>';
-		$page  = $this->page( $block, [ 'post_status' => 'trash' ] );
-		set_post_thumbnail( $page, $this->attachment_id );
+	public function test_revisions_ignored() {
 		self::factory()->post->create(
 			[
 				'post_type'    => 'revision',
 				'post_status'  => 'inherit',
-				'post_content' => $block,
+				'post_content' => '<img class="wp-image-' . $this->attachment_id . '"/>',
 			]
 		);
 
 		$this->assertSame( [], $this->uses() );
+	}
+
+	/**
+	 * Trashed posts count, as restoring one would need the file, and say so.
+	 *
+	 * @return void
+	 */
+	public function test_trashed_posts_count() {
+		$page = $this->page( '', [ 'post_status' => 'trash' ] );
+		set_post_thumbnail( $page, $this->attachment_id );
+
+		$uses = ( new AttachmentUsage() )->find( $this->attachment_id );
+		$this->assertCount( 1, $uses );
+		$this->assertSame( $page, $uses[0]['post_id'] );
+		$this->assertTrue( $uses[0]['trashed'] );
+	}
+
+	/**
+	 * A different file whose name starts the same isn't a match.
+	 *
+	 * @return void
+	 */
+	public function test_similar_file_names_do_not_match() {
+		$this->page( '<img src="https://example.com/wp-content/uploads/2026/11/placeholder-edited.png">' );
+
+		$this->assertSame( [], $this->uses() );
+	}
+
+	/**
+	 * Images on terms.
+	 *
+	 * @return void
+	 */
+	public function test_term_image() {
+		$term = self::factory()->category->create( [ 'name' => 'Stations' ] );
+		update_term_meta( $term, 'icon', (string) $this->attachment_id );
+
+		$this->assertSame( [ 'term' => [ '“Stations” (Category)' ] ], $this->uses() );
+	}
+
+	/**
+	 * Several attachments are looked up together and kept apart.
+	 *
+	 * @return void
+	 */
+	public function test_find_many() {
+		$other = self::factory()->attachment->create_object(
+			[
+				'file'           => '2026/11/other.png',
+				'post_mime_type' => 'image/png',
+			]
+		);
+		$page  = $this->page();
+		set_post_thumbnail( $page, $other );
+
+		$uses = ( new AttachmentUsage() )->find_many( [ $this->attachment_id, $other, $page ] );
+
+		$this->assertSame( [ $this->attachment_id, $other ], array_keys( $uses ), 'The page is not an attachment.' );
+		$this->assertSame( [], $uses[ $this->attachment_id ] );
+		$this->assertSame( $page, $uses[ $other ][0]['post_id'] );
 	}
 
 	/**

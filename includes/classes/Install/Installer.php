@@ -9,6 +9,7 @@ namespace Eighteen73\MediaManager\Install;
 
 use Eighteen73\MediaManager\Admin\Settings;
 use Eighteen73\MediaManager\Permissions\Capabilities;
+use Eighteen73\MediaManager\Usage\UsageStore;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -29,7 +30,7 @@ class Installer {
 	 *
 	 * @var string
 	 */
-	public const VERSION = '0.2.2';
+	public const VERSION = '0.3.0';
 
 	/**
 	 * Run activation tasks.
@@ -38,6 +39,7 @@ class Installer {
 	 */
 	public static function activate(): void {
 		Capabilities::grant_defaults();
+		UsageStore::install();
 		update_option( self::VERSION_OPTION, self::VERSION, false );
 
 		if ( false === get_option( Settings::OPTION, false ) ) {

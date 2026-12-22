@@ -108,15 +108,18 @@ class UsageController extends WP_REST_Controller {
 			self::MAX_IDS
 		);
 
-		$items = [];
-		foreach ( $ids as $id ) {
-			if ( 'attachment' !== get_post_type( $id ) || ! current_user_can( 'delete_post', $id ) ) {
-				continue;
+		$ids = array_filter(
+			$ids,
+			static function ( int $id ): bool {
+				return 'attachment' === get_post_type( $id ) && current_user_can( 'delete_post', $id );
 			}
+		);
 
+		$items = [];
+		foreach ( $this->usage->find_many( $ids ) as $id => $uses ) {
 			$items[ (string) $id ] = [
 				'title' => (string) get_the_title( $id ),
-				'uses'  => array_map( [ $this, 'prepare_use' ], $this->usage->find( $id ) ),
+				'uses'  => array_map( [ $this, 'prepare_use' ], $uses ),
 			];
 		}
 
@@ -139,6 +142,7 @@ class UsageController extends WP_REST_Controller {
 			'post_id'   => $hidden ? 0 : $post_id,
 			'title'     => $hidden ? '' : (string) ( $usage['title'] ?? '' ),
 			'post_type' => $hidden ? '' : (string) ( $usage['post_type'] ?? '' ),
+			'trashed'   => ! $hidden && ! empty( $usage['trashed'] ),
 			'hidden'    => $hidden,
 		];
 	}

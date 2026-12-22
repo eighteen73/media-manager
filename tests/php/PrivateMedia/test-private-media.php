@@ -180,6 +180,39 @@ class Test_Private_Media extends WP_UnitTestCase {
 	}
 
 	/**
+	 * Deleting a private attachment deletes its original file and resized copies.
+	 *
+	 * @return void
+	 */
+	public function test_deleting_private_attachment_deletes_files() {
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+
+		$attachment = $this->create_text_attachment( 'delete-me.txt', 'secret' );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		file_put_contents( trailingslashit( wp_upload_dir()['basedir'] ) . 'delete-me-150x150.txt', 'small' );
+		wp_update_attachment_metadata( $attachment, [ 'sizes' => [ 'thumbnail' => [ 'file' => 'delete-me-150x150.txt' ] ] ] );
+		$kept = $this->create_text_attachment( 'keep-me.txt', 'secret' );
+
+		$folder      = ( new FolderService() )->create( 'Vault Delete', 0, [ 'is_private' => true ] );
+		$transitions = new TransitionService();
+		$this->assertTrue( $transitions->enter_private( $attachment, (int) $folder->term_id ) );
+		$this->assertTrue( $transitions->enter_private( $kept, (int) $folder->term_id ) );
+
+		$original = get_attached_file( $attachment );
+		$copy     = str_replace( 'delete-me', 'delete-me-150x150', $original );
+		$other    = get_attached_file( $kept );
+		$this->assertStringStartsWith( realpath( $this->private_root ), $original );
+		$this->assertFileExists( $original );
+		$this->assertFileExists( $copy );
+
+		wp_delete_attachment( $attachment, true );
+
+		$this->assertFileDoesNotExist( $original );
+		$this->assertFileDoesNotExist( $copy );
+		$this->assertFileExists( $other, 'Other private files are left alone.' );
+	}
+
+	/**
 	 * Absolute private `_wp_attached_file` values are repaired and can leave private storage.
 	 *
 	 * @return void
