@@ -68,6 +68,8 @@ Every file has one status:
 
 The scan is built for block-based sites. It hasn't been tested with page builders such as Elementor or Divi, so don't rely on its results there.
 
+On multilingual sites, WPML and Polylang add a library entry for each language, usually all sharing one file. Entries that share a file always have the same status, so if one language uses it, none of them are listed as unused. A translation with its own file is `possible` while another language's version is in use, because these plugins can swap one for the other when a page loads.
+
 A scan can't see links from emails, search engines or other websites, so check documents before removing any. The network's shared library site can't be scanned yet, because its files are used on other sites.
 
 ### Extending detection
@@ -131,7 +133,7 @@ npx @wp-playground/cli server --auto-mount
 
 ### Unreleased
 
-- **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`.
+- **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`. Library entries that share a file, as WPML and Polylang create, are judged together.
 - **Change:** the warning before deleting media now also covers ACF and other custom fields, term and user images, widgets, theme settings and uploads hard-coded in the theme. Posts in the Trash now count as a use, and are labelled. A bulk delete is checked in one pass instead of one file at a time.
 - **Fix:** the warning no longer reports `photo.jpg` as in use because `photo-edited.jpg` is.
 - **Fix:** permanently deleting a private file left the original in private storage. Only its resized copies were deleted. Originals left behind by earlier deletions aren't removed.

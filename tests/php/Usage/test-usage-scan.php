@@ -9,6 +9,7 @@ use Eighteen73\MediaManager\Folders\FolderTaxonomy;
 use Eighteen73\MediaManager\Install\Installer;
 use Eighteen73\MediaManager\Permissions\FolderPolicy;
 use Eighteen73\MediaManager\SharedMedia\NetworkLibrary;
+use Eighteen73\MediaManager\Usage\AttachmentUsage;
 use Eighteen73\MediaManager\Usage\MediaReport;
 use Eighteen73\MediaManager\Usage\Protection;
 use Eighteen73\MediaManager\Usage\ReferenceCollection;
@@ -28,6 +29,26 @@ class Test_Usage_Scan extends WP_UnitTestCase {
 	 * @var int
 	 */
 	private int $id;
+
+	/**
+	 * Create WPML's table. Creating it inside a test would commit that test's data.
+	 *
+	 * @return void
+	 */
+	public static function wpSetUpBeforeClass() {
+		global $wpdb;
+		$wpdb->query( "CREATE TABLE IF NOT EXISTS {$wpdb->prefix}icl_translations (trid bigint, element_id bigint, element_type varchar(60), language_code varchar(7))" ); // phpcs:ignore WordPress.DB
+	}
+
+	/**
+	 * Remove WPML's table.
+	 *
+	 * @return void
+	 */
+	public static function wpTearDownAfterClass() {
+		global $wpdb;
+		$wpdb->query( "DROP TABLE IF EXISTS {$wpdb->prefix}icl_translations" ); // phpcs:ignore WordPress.DB
+	}
 
 	/**
 	 * Setup.
@@ -187,6 +208,9 @@ class Test_Usage_Scan extends WP_UnitTestCase {
 			'percent-encoded'       => [ '[box link="url:https%%3A%%2F%%2Fa.com%%2Fwp-content%%2Fuploads%%2F2026%%2F01%%2Fphoto.jpg|"]' ],
 			'WebP copy'             => [ '<img src="/wp-content/uploads/2026/01/photo-300x200.webp">' ],
 			'WebP copy, appended'   => [ '<img src="/wp-content/uploads/2026/01/photo.jpg.webp">' ],
+			'ID named by position'  => [ '<!-- wp:acme/split {"leftId":%d} /-->' ],
+			'ID named by its place' => [ '<!-- wp:acme/portraits {"columns":[{"portraitTopId":"%d"}]} /-->' ],
+			'list of named IDs'     => [ '<!-- wp:acme/logos {"partnerIds":[1,%d]} /-->' ],
 			'global styles'         => [ '{"styles":{"background":{"backgroundImage":{"id":%d}}}}' ],
 		];
 	}
@@ -213,6 +237,7 @@ class Test_Usage_Scan extends WP_UnitTestCase {
 		return [
 			'longer ID'            => [ '<!-- wp:image {"id":%d99} --><img class="wp-image-%1$d99"><!-- /wp:image -->' ],
 			'number, not an ID'    => [ '<!-- wp:acme/hero {"imageWidth":%d,"columns":%1$d} /-->' ],
+			'ID of something else' => [ '<!-- wp:acme/list {"queryId":%d,"formId":%1$d,"termIds":[%1$d]} /-->' ],
 			'form shortcode'       => [ '[gravityform id="%d"]' ],
 			'edited copy'          => [ '<img src="/wp-content/uploads/2026/01/photo-edited.jpg">' ],
 			'longer name'          => [ '<img src="/wp-content/uploads/2026/01/my-photo.jpg">' ],
@@ -697,5 +722,90 @@ class Test_Usage_Scan extends WP_UnitTestCase {
 		$this->assertSame( $page, $files[ $pdf ]['uploaded_to'] );
 		$this->assertFalse( $files[ $pdf ]['in_revisions'] );
 		$this->assertSame( 'media', MediaReport::kind( 'video/mp4' ) );
+	}
+
+	/**
+	 * Attachments sharing a file, as translation plugins create, share a status.
+	 *
+	 * @return void
+	 */
+	public function test_copies_share_a_status() {
+		$welsh = $this->attachment( '2026/01/photo.jpg' );
+		$other = $this->attachment( '2026/01/other.jpg' );
+		$this->assertSame( 'unused', $this->status() );
+		$this->assertSame( 'unused', $this->status( $welsh ) );
+
+		$page = $this->page( "<!-- wp:image {\"id\":{$welsh}} /-->" );
+		$this->assertSame( 'used', $this->status() );
+		$this->assertSame( 'used', $this->status( $welsh ) );
+		$this->assertSame( 'unused', $this->status( $other ) );
+
+		// The delete warning says so too.
+		$uses = ( new AttachmentUsage() )->find_many( [ $this->id, $other ] );
+		$this->assertSame( [ $page ], array_column( $uses[ $this->id ], 'post_id' ) );
+		$this->assertSame( [], $uses[ $other ] );
+
+		wp_delete_post( $page, true );
+		update_post_meta( $welsh, Protection::META_KEEP, 1 );
+		$this->assertSame( 'protected', $this->status() );
+
+		$files = array_column( iterator_to_array( $this->report()->files(), false ), 'copies', 'id' );
+		$this->assertSame( [ $welsh ], $files[ $this->id ] );
+		$this->assertSame( [], $files[ $other ] );
+	}
+
+	/**
+	 * A translation with its own file may be shown in place of the one in use.
+	 *
+	 * @dataProvider translation_plugins
+	 *
+	 * @param string $plugin Plugin.
+	 * @return void
+	 */
+	public function test_translations_of_used_files( string $plugin ) {
+		global $wpdb;
+
+		$welsh = $this->attachment( '2026/01/llun.jpg' );
+
+		if ( 'wpml' === $plugin ) {
+			// phpcs:disable WordPress.DB -- WPML's own table.
+			$wpdb->query( "INSERT INTO {$wpdb->prefix}icl_translations VALUES (7, {$this->id}, 'post_attachment', 'en'), (7, {$welsh}, 'post_attachment', 'cy'), (8, 1, 'post_page', 'en')" );
+		} else {
+			$wpdb->insert(
+				$wpdb->term_taxonomy,
+				[
+					'term_id'     => 999999,
+					'taxonomy'    => 'post_translations',
+					'description' => maybe_serialize(
+						[
+							'en' => $this->id,
+							'cy' => $welsh,
+						]
+					),
+				]
+			);
+			// phpcs:enable
+		}
+
+		$this->assertSame( 'unused', $this->status( $welsh ) );
+
+		$this->page( "<!-- wp:image {\"id\":{$this->id}} /-->" );
+		$this->assertSame( 'used', $this->status() );
+		$this->assertSame( 'possible', $this->status( $welsh ) );
+
+		$files = array_column( iterator_to_array( $this->report()->files(), false ), 'used_translation', 'id' );
+		$this->assertSame( $this->id, $files[ $welsh ] );
+	}
+
+	/**
+	 * Supported translation plugins.
+	 *
+	 * @return array<string, string[]>
+	 */
+	public function translation_plugins(): array {
+		return [
+			'WPML'     => [ 'wpml' ],
+			'Polylang' => [ 'polylang' ],
+		];
 	}
 }

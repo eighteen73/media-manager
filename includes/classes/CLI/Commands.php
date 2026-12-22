@@ -65,7 +65,10 @@ class Commands {
 				$row = array_fill_keys( [ 'used', 'possible', 'protected', 'unused', 'unchecked', 'bytes' ], 0 );
 			}
 			++$row[ $file['status'] ];
-			$row['bytes'] += MediaReport::UNUSED === $file['status'] ? $file['size'] : 0;
+			// Attachments can share a file, so count its size once.
+			if ( MediaReport::UNUSED === $file['status'] && ( ! $file['copies'] || $file['id'] < min( $file['copies'] ) ) ) {
+				$row['bytes'] += $file['size'];
+			}
 			unset( $row );
 		}
 
@@ -174,7 +177,7 @@ class Commands {
 				'size'        => 'table' === $format ? (string) size_format( $file['size'], 1 ) : $file['size'],
 				'uploaded'    => substr( $file['uploaded'], 0, 10 ),
 				'uploaded_to' => $parent ? sprintf( '%s (#%d)', $parent->post_title, $parent->ID ) : '',
-				'note'        => $file['in_revisions'] && MediaReport::USED !== $status ? 'In old revisions' : '',
+				'note'        => $this->note( $file ),
 			];
 		}
 
@@ -267,6 +270,29 @@ class Commands {
 		}
 
 		Utils\format_items( $assoc_args['format'] ?? 'table', $rows, [ 'id', 'status', 'where', 'how', 'field' ] );
+	}
+
+	/**
+	 * Extra information about a listed file.
+	 *
+	 * @param array $file File from MediaReport::files().
+	 * @return string
+	 */
+	private function note( array $file ): string {
+		$notes = [];
+		if ( $file['copies'] ) {
+			$notes[] = 'Same file as #' . implode( ', #', $file['copies'] );
+		}
+		if ( MediaReport::USED !== $file['status'] ) {
+			if ( $file['used_translation'] ) {
+				$notes[] = sprintf( 'Translation of #%d, which is in use', $file['used_translation'] );
+			}
+			if ( $file['in_revisions'] ) {
+				$notes[] = 'In old revisions';
+			}
+		}
+
+		return implode( '; ', $notes );
 	}
 
 	/**

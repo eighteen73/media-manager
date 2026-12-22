@@ -95,12 +95,30 @@ class AttachmentUsage {
 	 * A source that can't be read is skipped with a warning: here, showing the
 	 * other uses is better than showing none.
 	 *
+	 * Uses of another attachment with the same file (e.g. in another language)
+	 * are included, because deleting the file would affect them.
+	 *
 	 * @param int[]                 $attachment_ids Attachment IDs.
 	 * @param array<string, Source> $sources        Sources to read.
 	 * @return array[] References, as returned by ReferenceCollection::take().
 	 */
 	public function references( array $attachment_ids, array $sources ): array {
-		$found     = new ReferenceCollection( $attachment_ids );
+		$owners = [];
+		try {
+			$linked = LinkedMedia::build();
+			foreach ( $attachment_ids as $id ) {
+				foreach ( $linked->copies( $id ) as $copy ) {
+					$owners[ $copy ][] = $id;
+				}
+			}
+		} catch ( Throwable $error ) {
+			wp_trigger_error( __METHOD__, esc_html( "Couldn't check for media sharing a file: {$error->getMessage()}" ), E_USER_WARNING );
+		}
+		foreach ( $attachment_ids as $id ) {
+			$owners[ $id ][] = $id;
+		}
+
+		$found     = new ReferenceCollection( array_keys( $owners ) );
 		$extractor = new ReferenceExtractor( AttachmentIndex::build() );
 
 		foreach ( $sources as $name => $source ) {
@@ -114,7 +132,15 @@ class AttachmentUsage {
 			}
 		}
 
-		return $found->take();
+		$references = [];
+		foreach ( $found->take() as $reference ) {
+			foreach ( $owners[ $reference['attachment_id'] ] as $id ) {
+				$reference['attachment_id']               = $id;
+				$references[ implode( '|', $reference ) ] = $reference;
+			}
+		}
+
+		return array_values( $references );
 	}
 
 	/**

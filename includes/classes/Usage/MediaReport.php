@@ -80,6 +80,13 @@ class MediaReport {
 	private array $protected;
 
 	/**
+	 * Copies and translations.
+	 *
+	 * @var LinkedMedia
+	 */
+	private LinkedMedia $linked;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param array{id: int, finished: int, max_id: int} $results Results from UsageStore::results().
@@ -89,15 +96,60 @@ class MediaReport {
 		$this->results   = $results;
 		$this->strengths = ( $store ?? new UsageStore() )->strengths( $results['id'] );
 		$this->protected = ( new Protection() )->ids();
+		$this->linked    = LinkedMedia::build();
 	}
 
 	/**
 	 * Status of a file.
 	 *
+	 * Attachments that share a file share a status, because removing the file
+	 * affects them all.
+	 *
 	 * @param int $id Attachment ID.
 	 * @return string
 	 */
 	public function status( int $id ): string {
+		$statuses = array_map( [ $this, 'own_status' ], array_merge( [ $id ], $this->linked->copies( $id ) ) );
+
+		foreach ( [ self::USED, self::PROTECTED, self::UNCHECKED, self::POSSIBLE ] as $status ) {
+			if ( in_array( $status, $statuses, true ) ) {
+				return $status;
+			}
+		}
+
+		return $this->used_translation( $id ) ? self::POSSIBLE : self::UNUSED;
+	}
+
+	/**
+	 * A translation of this file that is in use.
+	 *
+	 * Translation plugins can swap one for the other when a page is shown, which
+	 * leaves no trace in the content.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return int Attachment ID, or 0.
+	 */
+	private function used_translation( int $id ): int {
+		$copies = $this->linked->copies( $id );
+
+		foreach ( array_diff( $this->linked->translations( $id ), $copies ) as $translation ) {
+			foreach ( array_merge( [ $translation ], $this->linked->copies( $translation ) ) as $other ) {
+				if ( self::USED === $this->own_status( $other ) ) {
+					return $translation;
+				}
+			}
+		}
+
+		return 0;
+	}
+
+	/**
+	 * Status of an attachment, ignoring its copies and translations.
+	 *
+	 * @param int $id Attachment ID.
+	 * @return string
+	 */
+	private function own_status( int $id ): string {
 		$strengths = $this->strengths[ $id ] ?? [];
 
 		if ( in_array( ReferenceCollection::USED, $strengths, true ) ) {
@@ -130,7 +182,7 @@ class MediaReport {
 	/**
 	 * Every file with its status, oldest first.
 	 *
-	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool}>
+	 * @return Generator<int, array{id: int, status: string, kind: string, title: string, file: string, type: string, size: int, uploaded: string, uploaded_to: int, in_revisions: bool, copies: int[], used_translation: int}>
 	 */
 	public function files(): Generator {
 		$last = 0;
@@ -151,16 +203,19 @@ class MediaReport {
 				$last = (int) $row->ID;
 
 				yield [
-					'id'           => $last,
-					'status'       => $this->status( $last ),
-					'kind'         => self::kind( (string) $row->post_mime_type ),
-					'title'        => (string) $row->post_title,
-					'file'         => (string) $row->file,
-					'type'         => (string) $row->post_mime_type,
-					'size'         => self::size( maybe_unserialize( (string) $row->meta ) ),
-					'uploaded'     => (string) $row->post_date,
-					'uploaded_to'  => (int) $row->post_parent,
-					'in_revisions' => in_array( ReferenceCollection::REVISION, $this->strengths[ $last ] ?? [], true ),
+					'id'               => $last,
+					'status'           => $this->status( $last ),
+					'kind'             => self::kind( (string) $row->post_mime_type ),
+					'title'            => (string) $row->post_title,
+					'file'             => (string) $row->file,
+					'type'             => (string) $row->post_mime_type,
+					'size'             => self::size( maybe_unserialize( (string) $row->meta ) ),
+					'uploaded'         => (string) $row->post_date,
+					'uploaded_to'      => (int) $row->post_parent,
+					'in_revisions'     => in_array( ReferenceCollection::REVISION, $this->strengths[ $last ] ?? [], true ),
+					// Other attachments with the same file, e.g. one per language.
+					'copies'           => $this->linked->copies( $last ),
+					'used_translation' => $this->used_translation( $last ),
 				];
 			}
 		} while ( $more );

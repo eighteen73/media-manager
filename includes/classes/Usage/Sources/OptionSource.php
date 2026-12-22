@@ -28,7 +28,7 @@ class OptionSource implements Source {
 	 *
 	 * @var string
 	 */
-	private const IGNORED = '/backup|(?:^|_)(?:cache|logs?)(?:_|$)|^(?:filebird|fbv|wpmf|rml|happyfiles|premio_folders|_wpall(?:import|export)_)/i';
+	private const IGNORED = '/backup|(?:^|_)(?:cache|logs?)(?:_|$)|^(?:filebird|fbv|wpmf|rml|happyfiles|premio_folders|_wpall(?:import|export)_|pmxi_|pmxe_|patchstack_|wpml_translation_services$)/i';
 
 	/**
 	 * Options per batch.

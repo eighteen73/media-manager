@@ -29,7 +29,7 @@ class ReferenceExtractor {
 	 *
 	 * @var string
 	 */
-	private const NUMBER_NAME = '/^(?:amount|angle|author|blog|blur|bottom|brand|cat|categories|category|color|colour|column|columns|cost|count|date|day|days|delay|depth|duration|field|form|gap|height|hits|hour|hours|index|latitude|lat|left|length|level|limit|lng|longitude|margin|max|menu|min|minutes|month|number|offset|opacity|order|padding|page|percent|percentage|phone|port|position|postcode|price|priority|quality|quantity|query|radius|rate|rating|ratio|right|rows|sales|scale|score|seconds|site|size|sizes|sku|spacing|speed|stock|tag|taxonomy|term|time|timestamp|top|total|user|version|views|weight|width|x|y|year|years|zoom)$/';
+	private const NUMBER_NAME = '/^(?:amount|angle|author|blog|blur|bottom|brand|cat|categories|category|color|colour|column|columns|cost|count|date|day|days|delay|depth|duration|field|form|gap|h|height|hits|hour|hours|index|latitude|lat|left|length|level|limit|lng|longitude|margin|max|menu|min|minutes|month|number|offset|opacity|order|padding|page|percent|percentage|phone|port|position|postcode|price|priority|quality|quantity|query|radius|rate|rating|ratio|right|rows|sales|scale|score|seconds|site|size|sizes|sku|spacing|speed|stock|tag|taxonomy|term|time|timestamp|top|total|user|version|views|w|weight|width|x|y|year|years|zoom)$/';
 
 	/**
 	 * Words that mean the same anywhere in a name, e.g. "_order_number_formatted".
@@ -37,6 +37,20 @@ class ReferenceExtractor {
 	 * @var string[]
 	 */
 	private const NUMBER_WORDS = [ 'count', 'discount', 'lag', 'linkdex', 'net', 'number', 'price', 'score', 'shipping', 'tax', 'total' ];
+
+	/**
+	 * Last words of names ending in "Id" that hold the ID of something else.
+	 *
+	 * @var string
+	 */
+	private const OTHER_ID = '/^(?:author|blog|brand|cat|categories|category|field|form|menu|order|page|query|site|tag|taxonomy|term|terms|user|version)$/';
+
+	/**
+	 * As above, but less certain, so a match still counts as a possible use.
+	 *
+	 * @var string
+	 */
+	private const UNSURE_ID = '/^(?:attribute|block|campaign|client|comment|element|event|feed|filter|folder|generated|group|html|item|list|location|matter|member|modal|panel|parent|quiz|tab|tabs|target|trigger|unique|vimeo|widget|youtube)$/';
 
 	/**
 	 * Attachments.
@@ -161,8 +175,13 @@ class ReferenceExtractor {
 		}
 
 		// Block attributes, for text that isn't parsed as blocks (revisions, theme files).
-		if ( preg_match_all( '/"(?:id|mediaId)"\s*:\s*(\d+)/', $text, $matches ) ) {
-			$ids = array_merge( $ids, $matches[1] );
+		$named = [];
+		if ( preg_match_all( '/"(ids?|\w+I[dD]s?)"\s*:\s*(?:"?(\d+)\b|\[([\d\s,"]+)\])/', $text, $matches, PREG_SET_ORDER ) ) {
+			foreach ( $matches as $match ) {
+				foreach ( (array) preg_split( '/\D+/', $match[2] . ( $match[3] ?? '' ), -1, PREG_SPLIT_NO_EMPTY ) as $number ) {
+					$named = self::merge( $named, $this->from_number( (int) $number, $match[1], '', '' ) );
+				}
+			}
 		}
 
 		if ( preg_match_all( '/\bwp_get_attachment_\w+\(\s*(\d+)/', $text, $matches ) ) {
@@ -171,6 +190,7 @@ class ReferenceExtractor {
 
 		$ids   = array_filter( array_map( 'intval', $ids ), [ $this->index, 'has' ] );
 		$found = array_fill_keys( $ids, ReferenceCollection::USED );
+		$found = self::merge( $found, $named );
 		$found = self::merge( $found, $this->from_shortcodes( $text ) );
 
 		return self::merge( $found, array_fill_keys( $this->from_urls( $text ), ReferenceCollection::USED ) );
@@ -320,8 +340,10 @@ class ReferenceExtractor {
 			return [ $number => ReferenceCollection::USED ];
 		}
 
-		$last = (string) end( $words );
-		if ( preg_match( self::NUMBER_NAME, $last ) ) {
+		// In "rightId", "right" says which image, not how much space.
+		$last  = (string) end( $words );
+		$is_id = (bool) preg_match( '/(?:[a-z0-9]I[dD]s?|[_-]ids?)$/', $name );
+		if ( preg_match( $is_id ? self::OTHER_ID : self::NUMBER_NAME, $last ) ) {
 			return [];
 		}
 
@@ -331,9 +353,14 @@ class ReferenceExtractor {
 			return [ $number => ReferenceCollection::USED ];
 		}
 
+		// Blocks name their image attributes freely: "portraitTopId".
+		if ( $is_id && preg_match( '/I[dD]s?$/', $name ) && ! preg_match( self::UNSURE_ID, $last ) ) {
+			return [ $number => ReferenceCollection::USED ];
+		}
+
 		// Settings like "gateway_order" hold a number for each of many names.
 		$outer = self::words( $within );
-		if ( preg_match( self::NUMBER_NAME, (string) end( $outer ) ) || array_intersect( self::NUMBER_WORDS, $words ) ) {
+		if ( ( ! $is_id && preg_match( self::NUMBER_NAME, (string) end( $outer ) ) ) || array_intersect( self::NUMBER_WORDS, $words ) ) {
 			return [];
 		}
 

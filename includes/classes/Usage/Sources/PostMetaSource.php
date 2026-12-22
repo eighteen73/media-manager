@@ -40,6 +40,9 @@ class PostMetaSource implements Source {
 		'_wp_desired_post_slug',
 		// Where an import plugin fetched the file from.
 		'_wt_attachment_source',
+		// WPML's counts and lists of posts.
+		'_wpml_word_count',
+		'_wpml_media_usage',
 	];
 
 	/**

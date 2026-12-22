@@ -213,6 +213,40 @@ class Test_Private_Media extends WP_UnitTestCase {
 	}
 
 	/**
+	 * A private file shared with another language's attachment stays until the last one is deleted.
+	 *
+	 * @return void
+	 */
+	public function test_deleting_keeps_private_file_shared_with_translation() {
+		wp_set_current_user( self::factory()->user->create( [ 'role' => 'administrator' ] ) );
+
+		$english = $this->create_text_attachment( 'shared.txt', 'secret' );
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		file_put_contents( trailingslashit( wp_upload_dir()['basedir'] ) . 'shared-150x150.txt', 'small' );
+		$meta = [ 'sizes' => [ 'thumbnail' => [ 'file' => 'shared-150x150.txt' ] ] ];
+		wp_update_attachment_metadata( $english, $meta );
+
+		$folder = ( new FolderService() )->create( 'Vault Shared', 0, [ 'is_private' => true ] );
+		$this->assertTrue( ( new TransitionService() )->enter_private( $english, (int) $folder->term_id ) );
+
+		$welsh = self::factory()->attachment->create_object( [ 'post_mime_type' => 'text/plain' ] );
+		update_post_meta( $welsh, '_wp_attached_file', get_post_meta( $english, '_wp_attached_file', true ) );
+		update_post_meta( $welsh, '_wp_attachment_metadata', $meta );
+		update_post_meta( $welsh, TransitionService::META_IS_PRIVATE, 1 );
+
+		$original = get_attached_file( $english );
+		$copy     = str_replace( 'shared.txt', 'shared-150x150.txt', $original );
+
+		wp_delete_attachment( $english, true );
+		$this->assertFileExists( $original );
+		$this->assertFileExists( $copy );
+
+		wp_delete_attachment( $welsh, true );
+		$this->assertFileDoesNotExist( $original );
+		$this->assertFileDoesNotExist( $copy );
+	}
+
+	/**
 	 * Absolute private `_wp_attached_file` values are repaired and can leave private storage.
 	 *
 	 * @return void
