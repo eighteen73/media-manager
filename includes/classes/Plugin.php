@@ -12,11 +12,13 @@ use Eighteen73\MediaManager\Admin\AttachmentEdit;
 use Eighteen73\MediaManager\Admin\MediaLibrary;
 use Eighteen73\MediaManager\Admin\NetworkSettings;
 use Eighteen73\MediaManager\Admin\Settings;
+use Eighteen73\MediaManager\CLI\Commands;
 use Eighteen73\MediaManager\ContentFolders\PostLifecycle;
 use Eighteen73\MediaManager\Folders\AttachmentQuery;
 use Eighteen73\MediaManager\Folders\FolderTaxonomy;
 use Eighteen73\MediaManager\Folders\UploadAssignment;
 use Eighteen73\MediaManager\Install\Installer;
+use Eighteen73\MediaManager\PrivateMedia\DeletionCleanup;
 use Eighteen73\MediaManager\PrivateMedia\Delivery;
 use Eighteen73\MediaManager\PrivateMedia\UrlFilters;
 use Eighteen73\MediaManager\Rest\AssignmentsController;
@@ -27,6 +29,7 @@ use Eighteen73\MediaManager\Rest\UsageController;
 use Eighteen73\MediaManager\SharedMedia\SharedFoldersController;
 use Eighteen73\MediaManager\SharedMedia\SharedMedia;
 use Eighteen73\MediaManager\SharedMedia\SharedQuery;
+use Eighteen73\MediaManager\Usage\UsageStore;
 
 defined( 'ABSPATH' ) || exit;
 
@@ -54,6 +57,8 @@ class Plugin {
 		( new AttachmentFields() )->register();
 		( new Delivery() )->register();
 		( new UrlFilters() )->register();
+		( new DeletionCleanup() )->register();
+		( new UsageStore() )->register();
 		( new Assets() )->register();
 		( new MediaLibrary() )->register();
 		( new AttachmentEdit() )->register();
@@ -63,6 +68,10 @@ class Plugin {
 			( new NetworkSettings() )->register();
 			( new SharedQuery() )->register();
 			( new SharedMedia() )->register();
+		}
+
+		if ( defined( 'WP_CLI' ) && \WP_CLI ) {
+			\WP_CLI::add_command( 'media-manager', Commands::class );
 		}
 	}
 

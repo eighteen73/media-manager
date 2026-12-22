@@ -20,7 +20,11 @@ function describeUse( use ) {
 
 	const title =
 		decodeEntities( use.title || '' ) || __( '(no title)', 'media-manager' );
-	const type = decodeEntities( use.post_type || '' );
+	const postType = decodeEntities( use.post_type || '' );
+	const type = use.trashed
+		? /* translators: %s: post type, e.g. Page. */
+		  sprintf( __( '%s, in the Trash', 'media-manager' ), postType )
+		: postType;
 
 	switch ( use.type ) {
 		case 'featured':
@@ -32,6 +36,9 @@ function describeUse( use ) {
 		case 'content':
 			/* translators: 1: post title, 2: post type, e.g. Page. */
 			return sprintf( __( 'Content of “%1$s” (%2$s)', 'media-manager' ), title, type );
+		case 'field':
+			/* translators: 1: post title, 2: post type, e.g. Page. */
+			return sprintf( __( 'Custom field of “%1$s” (%2$s)', 'media-manager' ), title, type );
 		default:
 			return type ? `${ title } (${ type })` : title;
 	}

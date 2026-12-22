@@ -1,221 +1,277 @@
 <?php
 /**
- * Finds where an attachment is used, to warn before it is deleted.
+ * Finds where attachments are used, to warn before they are deleted.
  *
  * @package Eighteen73\MediaManager
  */
 
 namespace Eighteen73\MediaManager\Usage;
 
+use Throwable;
+
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Best-effort lookup of an attachment's uses.
+ * Live lookup of attachments' uses.
  *
- * Checks featured images, WooCommerce product galleries, post/template/pattern
- * content (block IDs, wp-image-N classes, gallery shortcodes and file URLs) and
- * site settings (site icon, site logo, WooCommerce placeholder). It cannot see
- * everything, e.g. images referenced only in page-builder meta or theme options;
- * use the `media_manager_attachment_usage` filter to add those.
+ * Reads the same sources as the unused media scan (see UsageSources), but only
+ * reports definite uses. Each source is read once however many attachments are
+ * asked for, so ask for them together. Use the `media_manager_attachment_usage`
+ * filter, or `media_manager_usage_sources`, to add uses it can't see.
  */
 class AttachmentUsage {
 
 	/**
-	 * Post statuses that don't count as a use.
+	 * Order uses are listed in.
 	 *
 	 * @var string[]
 	 */
-	private const IGNORED_STATUSES = [ 'trash', 'auto-draft', 'inherit' ];
-
-	/**
-	 * Post types that don't count as a use.
-	 *
-	 * @var string[]
-	 */
-	private const IGNORED_TYPES = [ 'revision', 'attachment', 'customize_changeset', 'oembed_cache', 'user_request' ];
+	private const ORDER = [ 'setting', 'featured', 'gallery', 'content', 'field', 'term', 'user', 'theme' ];
 
 	/**
 	 * Find uses of an attachment.
 	 *
 	 * @param int $attachment_id Attachment ID.
-	 * @return array<int, array{type: string, label: string, post_id: int, title: string, post_type: string}>
+	 * @return array<int, array{type: string, label: string, post_id: int, title: string, post_type: string, trashed: bool}>
 	 */
 	public function find( int $attachment_id ): array {
-		if ( $attachment_id < 1 || 'attachment' !== get_post_type( $attachment_id ) ) {
+		return $this->find_many( [ $attachment_id ] )[ $attachment_id ] ?? [];
+	}
+
+	/**
+	 * Find uses of several attachments.
+	 *
+	 * @param int[] $attachment_ids Attachment IDs.
+	 * @return array<int, array> Uses keyed by attachment ID. IDs that aren't attachments are left out.
+	 */
+	public function find_many( array $attachment_ids ): array {
+		$uses = [];
+		foreach ( $attachment_ids as $id ) {
+			if ( $id > 0 && 'attachment' === get_post_type( $id ) ) {
+				$uses[ $id ] = [];
+			}
+		}
+
+		if ( ! $uses ) {
 			return [];
 		}
 
-		$uses = array_merge(
-			$this->setting_uses( $attachment_id ),
-			$this->post_uses( 'featured', $this->featured_post_ids( $attachment_id ) ),
-			$this->post_uses( 'gallery', $this->product_gallery_post_ids( $attachment_id ) ),
-			$this->post_uses( 'content', $this->content_post_ids( $attachment_id ) )
+		$references = array_filter(
+			$this->references( array_keys( $uses ), UsageSources::definite() ),
+			static function ( array $reference ): bool {
+				return ReferenceCollection::USED === $reference['strength'];
+			}
 		);
 
+		$post_ids = array_column(
+			array_filter(
+				$references,
+				static function ( array $reference ): bool {
+					return 'post' === $reference['object_type'];
+				}
+			),
+			'object_id'
+		);
+		_prime_post_caches( array_values( array_unique( $post_ids ) ), false, false );
+
+		foreach ( $references as $reference ) {
+			$use = $this->describe( $reference );
+			if ( $use ) {
+				// The same post can use a file in several fields; list it once.
+				$uses[ $reference['attachment_id'] ][ $use['type'] . '|' . $use['post_id'] . '|' . $use['label'] ] = $use;
+			}
+		}
+
+		foreach ( $uses as $id => $found ) {
+			$uses[ $id ] = $this->filter( $this->sort( array_values( $found ) ), $id );
+		}
+
+		return $uses;
+	}
+
+	/**
+	 * Every reference to some attachments, read live.
+	 *
+	 * A source that can't be read is skipped with a warning: here, showing the
+	 * other uses is better than showing none.
+	 *
+	 * Uses of another attachment with the same file (e.g. in another language)
+	 * are included, because deleting the file would affect them.
+	 *
+	 * @param int[]                 $attachment_ids Attachment IDs.
+	 * @param array<string, Source> $sources        Sources to read.
+	 * @return array[] References, as returned by ReferenceCollection::take().
+	 */
+	public function references( array $attachment_ids, array $sources ): array {
+		$owners = [];
+		try {
+			$linked = LinkedMedia::build();
+			foreach ( $attachment_ids as $id ) {
+				foreach ( $linked->copies( $id ) as $copy ) {
+					$owners[ $copy ][] = $id;
+				}
+			}
+		} catch ( Throwable $error ) {
+			wp_trigger_error( __METHOD__, esc_html( "Couldn't check for media sharing a file: {$error->getMessage()}" ), E_USER_WARNING );
+		}
+		foreach ( $attachment_ids as $id ) {
+			$owners[ $id ][] = $id;
+		}
+
+		$found     = new ReferenceCollection( array_keys( $owners ) );
+		$extractor = new ReferenceExtractor( AttachmentIndex::build() );
+
+		foreach ( $sources as $name => $source ) {
+			try {
+				$cursor = [];
+				do {
+					$cursor = $source->read( $cursor, $extractor, $found );
+				} while ( null !== $cursor );
+			} catch ( Throwable $error ) {
+				wp_trigger_error( __METHOD__, esc_html( "Couldn't check {$name} for media: {$error->getMessage()}" ), E_USER_WARNING );
+			}
+		}
+
+		$references = [];
+		foreach ( $found->take() as $reference ) {
+			foreach ( $owners[ $reference['attachment_id'] ] as $id ) {
+				$reference['attachment_id']               = $id;
+				$references[ implode( '|', $reference ) ] = $reference;
+			}
+		}
+
+		return array_values( $references );
+	}
+
+	/**
+	 * Let other code add or remove uses.
+	 *
+	 * @param array $uses          Uses found.
+	 * @param int   $attachment_id Attachment ID.
+	 * @return array
+	 */
+	public function filter( array $uses, int $attachment_id ): array {
 		/**
-		 * Filter where an attachment is used, shown as a warning before it is deleted.
+		 * Filter where an attachment is used.
+		 *
+		 * Shown as a warning before it is deleted, and anything returned here also
+		 * stops the file being listed as unused.
 		 *
 		 * Each use is an array with `type` ('featured', 'gallery', 'content',
-		 * 'setting' or your own), `label` (shown for settings), and for posts
-		 * `post_id`, `title` and `post_type`.
+		 * 'field', 'setting', 'term', 'user', 'theme' or your own), `label` (shown
+		 * for anything that isn't a post), and for posts `post_id`, `title`,
+		 * `post_type` and `trashed`.
 		 *
 		 * @param array $uses          Uses found.
 		 * @param int   $attachment_id Attachment ID.
 		 */
 		$uses = apply_filters( 'media_manager_attachment_usage', $uses, $attachment_id );
 
-		return is_array( $uses ) ? array_values( $uses ) : [];
+		return is_array( $uses ) ? array_values( array_filter( $uses, 'is_array' ) ) : [];
 	}
 
 	/**
-	 * Site-wide settings that point at the attachment.
+	 * Turn a reference into a use people can read.
 	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return array
+	 * @param array $reference Reference.
+	 * @return array|null Null when what used it no longer exists.
 	 */
-	private function setting_uses( int $attachment_id ): array {
-		$settings = [
-			[ (int) get_option( 'site_icon' ), __( 'Site icon', 'media-manager' ) ],
-			[ (int) get_option( 'site_logo' ), __( 'Site logo', 'media-manager' ) ],
-			[ (int) get_theme_mod( 'custom_logo' ), __( 'Site logo', 'media-manager' ) ],
-			[ (int) get_option( 'woocommerce_placeholder_image' ), __( 'WooCommerce placeholder image', 'media-manager' ) ],
+	public function describe( array $reference ): ?array {
+		$use = [
+			'type'      => $reference['type'],
+			'label'     => '',
+			'post_id'   => 0,
+			'title'     => '',
+			'post_type' => '',
+			'trashed'   => false,
 		];
 
-		$uses = [];
-		foreach ( $settings as [ $id, $label ] ) {
-			if ( $id === $attachment_id && ! isset( $uses[ $label ] ) ) {
-				$uses[ $label ] = [
-					'type'      => 'setting',
-					'label'     => $label,
-					'post_id'   => 0,
-					'title'     => '',
-					'post_type' => '',
-				];
-			}
-		}
-
-		return array_values( $uses );
-	}
-
-	/**
-	 * Posts using the attachment as their featured image.
-	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return int[]
-	 */
-	private function featured_post_ids( int $attachment_id ): array {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return array_map(
-			'intval',
-			$wpdb->get_col(
-				$wpdb->prepare(
-					"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_thumbnail_id' AND meta_value = %s",
-					(string) $attachment_id
-				)
-			)
-		);
-	}
-
-	/**
-	 * WooCommerce products with the attachment in their gallery.
-	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return int[]
-	 */
-	private function product_gallery_post_ids( int $attachment_id ): array {
-		global $wpdb;
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return array_map(
-			'intval',
-			$wpdb->get_col(
-				$wpdb->prepare(
-					"SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_product_image_gallery' AND FIND_IN_SET( %s, meta_value ) > 0",
-					(string) $attachment_id
-				)
-			)
-		);
-	}
-
-	/**
-	 * Posts, templates and patterns whose content references the attachment.
-	 *
-	 * @param int $attachment_id Attachment ID.
-	 * @return int[]
-	 */
-	private function content_post_ids( int $attachment_id ): array {
-		global $wpdb;
-
-		$id    = (string) $attachment_id;
-		$likes = [
-			'wp-image-' . $id . '"',
-			'wp-image-' . $id . ' ',
-			'"id":' . $id . ',',
-			'"id":' . $id . '}',
-			'"mediaId":' . $id . ',',
-			'"mediaId":' . $id . '}',
-		];
-		$file  = (string) get_post_meta( $attachment_id, '_wp_attached_file', true );
-		if ( '' !== $file ) {
-			// Match the original and resized copies ("photo.jpg", "photo-300x200.jpg").
-			$stem    = preg_replace( '/\.[^.\/]+$/', '', $file );
-			$likes[] = '/' . $stem . '.';
-			$likes[] = '/' . $stem . '-';
-		}
-
-		$where = [];
-		$args  = [];
-		foreach ( $likes as $like ) {
-			$where[] = 'post_content LIKE %s';
-			$args[]  = '%' . $wpdb->esc_like( $like ) . '%';
-		}
-
-		// Gallery shortcode: an ids attribute listing this ID.
-		$where[] = 'post_content REGEXP %s';
-		$args[]  = 'ids="([0-9]+,)*' . $id . '(,[0-9]+)*"';
-
-		$sql = "SELECT ID FROM {$wpdb->posts} WHERE ( " . implode( ' OR ', $where ) . ' )'
-			. ' AND post_status NOT IN (' . implode( ',', array_fill( 0, count( self::IGNORED_STATUSES ), '%s' ) ) . ')'
-			. ' AND post_type NOT IN (' . implode( ',', array_fill( 0, count( self::IGNORED_TYPES ), '%s' ) ) . ')';
-
-		// $sql contains only %s placeholders; every value is passed to prepare().
-		$query = $wpdb->prepare( $sql, array_merge( $args, self::IGNORED_STATUSES, self::IGNORED_TYPES ) ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-		return array_map( 'intval', $wpdb->get_col( $query ) );
-	}
-
-	/**
-	 * Turn post IDs into uses, skipping trashed/draft-placeholder/revision posts.
-	 *
-	 * @param string $type     Use type.
-	 * @param int[]  $post_ids Post IDs.
-	 * @return array
-	 */
-	private function post_uses( string $type, array $post_ids ): array {
-		$uses = [];
-
-		foreach ( array_unique( $post_ids ) as $post_id ) {
-			$post = get_post( $post_id );
-			if (
-				! $post instanceof \WP_Post
-				|| in_array( $post->post_status, self::IGNORED_STATUSES, true )
-				|| in_array( $post->post_type, self::IGNORED_TYPES, true )
-			) {
-				continue;
+		if ( 'post' === $reference['object_type'] ) {
+			$post = get_post( $reference['object_id'] );
+			if ( ! $post instanceof \WP_Post ) {
+				return null;
 			}
 
 			$type_object = get_post_type_object( $post->post_type );
-			$uses[]      = [
-				'type'      => $type,
-				'label'     => '',
-				'post_id'   => (int) $post->ID,
-				'title'     => (string) $post->post_title,
-				'post_type' => $type_object ? (string) $type_object->labels->singular_name : $post->post_type,
-			];
+
+			$use['post_id']   = (int) $post->ID;
+			$use['title']     = (string) $post->post_title;
+			$use['post_type'] = $type_object ? (string) $type_object->labels->singular_name : $post->post_type;
+			$use['trashed']   = 'trash' === $post->post_status;
+
+			return $use;
 		}
+
+		$use['label'] = $this->label( $reference );
+
+		return $use;
+	}
+
+	/**
+	 * Label for a use that isn't a post.
+	 *
+	 * @param array $reference Reference.
+	 * @return string
+	 */
+	private function label( array $reference ): string {
+		$context = (string) $reference['context'];
+
+		switch ( $reference['object_type'] ) {
+			case 'option':
+				$names = [
+					'site_icon'                     => __( 'Site icon', 'media-manager' ),
+					'site_logo'                     => __( 'Site logo', 'media-manager' ),
+					'custom_logo'                   => __( 'Site logo', 'media-manager' ),
+					'woocommerce_placeholder_image' => __( 'WooCommerce placeholder image', 'media-manager' ),
+				];
+				if ( isset( $names[ $context ] ) ) {
+					return $names[ $context ];
+				}
+				if ( 0 === strpos( $context, 'widget_' ) ) {
+					return __( 'Widget', 'media-manager' );
+				}
+				/* translators: %s: setting name, e.g. options_header_image. */
+				return sprintf( __( 'Setting “%s”', 'media-manager' ), $context );
+
+			case 'term':
+				$term = get_term( (int) $reference['object_id'] );
+				if ( ! $term instanceof \WP_Term ) {
+					return __( 'A deleted category or tag', 'media-manager' );
+				}
+				$taxonomy = get_taxonomy( $term->taxonomy );
+				/* translators: 1: term name, 2: taxonomy, e.g. Category. */
+				return sprintf( __( '“%1$s” (%2$s)', 'media-manager' ), $term->name, $taxonomy ? $taxonomy->labels->singular_name : $term->taxonomy );
+
+			case 'user':
+				return __( 'A user’s profile', 'media-manager' );
+
+			case 'file':
+				/* translators: %s: file name. */
+				return sprintf( __( 'Theme file %s', 'media-manager' ), $context );
+
+			case 'table':
+				/* translators: %s: database table name. */
+				return sprintf( __( 'Database table %s', 'media-manager' ), $context );
+		}
+
+		return $context;
+	}
+
+	/**
+	 * Sort uses by type, then label.
+	 *
+	 * @param array[] $uses Uses.
+	 * @return array[]
+	 */
+	private function sort( array $uses ): array {
+		$order = array_flip( self::ORDER );
+
+		usort(
+			$uses,
+			static function ( array $a, array $b ) use ( $order ): int {
+				return [ $order[ $a['type'] ] ?? 99, $a['label'], $a['post_id'] ] <=> [ $order[ $b['type'] ] ?? 99, $b['label'], $b['post_id'] ];
+			}
+		);
 
 		return $uses;
 	}

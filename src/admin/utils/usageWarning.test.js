@@ -50,6 +50,26 @@ describe( 'formatUsageWarning', () => {
 		expect( message ).toContain( 'Delete anyway?' );
 	} );
 
+	it( 'describes custom fields and posts in the Trash', () => {
+		const message = formatUsageWarning(
+			{
+				5: {
+					title: 'Station',
+					uses: [
+						{ ...featured, type: 'field' },
+						{ ...content, trashed: true },
+					],
+				},
+			},
+			[ 5 ]
+		);
+
+		expect( message ).toContain( '• Custom field of “Home” (Page)' );
+		expect( message ).toContain(
+			'• Content of “Delivery & Returns” (Page, in the Trash)'
+		);
+	} );
+
 	it( 'caps long lists', () => {
 		const uses = Array.from( { length: 8 }, ( _, i ) => ( {
 			...content,

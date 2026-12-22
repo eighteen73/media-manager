@@ -44,6 +44,47 @@ npm run playwright:install
 
 E2E global setup authenticates as admin and activates Media Manager on the tests site (`:8889`).
 
+## Finding unused media
+
+Three WP-CLI commands report on media that isn't used anywhere. None of them changes or deletes media.
+
+```bash
+wp media-manager scan                                  # Check the whole site (seconds on most sites)
+wp media-manager unused                                # Unused images from the last scan
+wp media-manager unused --type=document --format=csv   # Documents, or `media` for audio and video, or `all`
+wp media-manager unused --status=possible --type=all   # Files that may be in use
+wp media-manager usage 123                             # Where a file is used, checked live
+```
+
+Every file has one status:
+
+| Status | Meaning |
+|--------|---------|
+| `used` | In content, custom fields (ACF included), terms, user profiles, settings or the active theme's files. Drafts, private posts and posts in the Trash count. |
+| `protected` | No use found, but it's private, or in a private folder. |
+| `possible` | Mentioned somewhere that may not be a real use, such as another plugin's table. Check these by hand. |
+| `unused` | No use found. The list notes files that appear in old revisions, and the post each file was uploaded to. |
+| `unchecked` | Uploaded since the last scan. |
+
+The scan is built for block-based sites. It hasn't been tested with page builders such as Elementor or Divi, so don't rely on its results there.
+
+On multilingual sites, WPML and Polylang add a library entry for each language, usually all sharing one file. Entries that share a file always have the same status, so if one language uses it, none of them are listed as unused. A translation with its own file is `possible` while another language's version is in use, because these plugins can swap one for the other when a page loads.
+
+A scan can't see links from emails, search engines or other websites, so check documents before removing any. The network's shared library site can't be scanned yet, because its files are used on other sites.
+
+### Extending detection
+
+Both the scan and the warning shown before deleting media use these filters:
+
+| Filter | Use it to |
+|--------|-----------|
+| `media_manager_usage_sources` | Add a `Usage\Source` that reads somewhere new. |
+| `media_manager_attachment_usage` | Add or remove uses of one attachment. |
+| `media_manager_usage_code_folders` | Search a plugin's files for hard-coded uploads. Default: the active theme and its parent. |
+| `media_manager_usage_tables` | Change which other database tables a scan searches. |
+
+A source must throw an exception if it can't read something. The scan then fails and the previous results are kept, rather than listing files as unused by mistake.
+
 ## Testing standard (eighteen73)
 
 This plugin is the reference layout for other eighteen73 WordPress plugins.
@@ -92,13 +133,17 @@ npx @wp-playground/cli server --auto-mount
 
 ### Unreleased
 
+- **New:** WP-CLI commands to find unused media: `wp media-manager scan`, `unused` and `usage`. See [Finding unused media](#finding-unused-media). Results are stored in a new table, `{prefix}media_manager_usage`. Library entries that share a file, as WPML and Polylang create, are judged together.
+- **Change:** the warning before deleting media now also covers ACF and other custom fields, term and user images, widgets, theme settings and uploads hard-coded in the theme. Posts in the Trash now count as a use, and are labelled. A bulk delete is checked in one pass instead of one file at a time.
+- **Fix:** the warning no longer reports `photo.jpg` as in use because `photo-edited.jpg` is.
+- **Fix:** permanently deleting a private file left the original in private storage. Only its resized copies were deleted. Originals left behind by earlier deletions aren't removed.
 - **Fix:** folder names containing `&` (and other HTML entities) showed as `Delivery &amp; Returns` in the Folders UI: the attachment Folders metabox, the media modal's Folders field, the folder tree, the upload folder select and the folder dialog. Names are now decoded with `decodeEntities()` from `@wordpress/html-entities` once, when the folder tree is fetched, as core does. Stored term names are unchanged.
 - **Fix:** generated folder names are compared with entities decoded, so `Delivery & Returns` and `Delivery &amp; Returns` count as the same name. Previously, re-saving a post whose title was stored unencoded could leave two sibling folders with the same name.
 - **Change:** an orphaned folder (its source post was permanently deleted) no longer forces a `(#ID)` suffix on a live post's folder. The orphan gives up the name and becomes `Title (#deleted post ID)`, and its media are untouched. Sites already in that state are fixed the next time the live post is saved or opened in the editor.
 - **Change:** orphaned folders are hidden from the assignment pickers (Folders checklist and upload folder select) unless the item is already in one. They still appear, badged, in the Media Library folder tree, where they can be tidied up or deleted.
 - **Change:** generated folders are only created for published (and scheduled) posts. Drafts, private, pending and test pages no longer get one. Media uploaded to a draft are moved into its folder when it's first published, unless they're already in a folder. Change the statuses with the `media_manager_generated_folder_statuses` filter.
 - **Change:** a folder whose post is no longer published (moved back to draft, made private or trashed) is kept with its media, and is hidden from the assignment pickers in the same way as orphaned folders. The folder tree and REST payloads include a new `is_inactive` flag.
-- **New:** a warning before permanently deleting media that's in use. It lists where the file is used, then core's usual confirmation follows. It covers the attachment details modal, grid bulk select, list-view row and bulk actions, and the attachment edit screen. Detected uses: featured images, WooCommerce product galleries, content of posts, pages, templates, template parts and patterns (block IDs, `wp-image-N` classes, gallery shortcodes and file URLs), and the site icon, site logo and WooCommerce placeholder image. Images referenced only in page-builder data or theme options aren't detected; add them with the `media_manager_attachment_usage` filter. New endpoint: `GET media-manager/v1/usage?ids[]=…`.
+- **New:** a warning before permanently deleting media that's in use. It lists where the file is used, then core's usual confirmation follows. It covers the attachment details modal, grid bulk select, list-view row and bulk actions, and the attachment edit screen. Detected uses: featured images, WooCommerce product galleries, content of posts, pages, templates, template parts and patterns (block IDs, `wp-image-N` classes, gallery shortcodes and file URLs), and the site icon, site logo and WooCommerce placeholder image. Add uses it can't see with the `media_manager_attachment_usage` filter. New endpoint: `GET media-manager/v1/usage?ids[]=…`.
 - **Fix:** the "Sort by" select overflowed the folder toolbar on WordPress 7, especially in the media modal. The "Choose folder" select on Media › Add Media File spilled over the drop area's border.
 - **Fix:** folder zip downloads are named `Delivery-Returns.zip` instead of `Delivery-amp-Returns.zip`.
 - **Dev:** Jest now resolves every `react` import to the copy bundled with `@wordpress/element`, so components that use hooks can be rendered in unit tests.
